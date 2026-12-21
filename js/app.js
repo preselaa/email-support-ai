@@ -4,9 +4,9 @@
     get(k, d) { try { return JSON.parse(localStorage.getItem('psa_' + k)) ?? d; } catch { return d; } },
     set(k, v) { try { localStorage.setItem('psa_' + k, JSON.stringify(v)); } catch {} },
   };
-  const savedCats = store.get('categories', null);
+  const savedCats = store.get('categories_v2', null);
   if (savedCats) savedCats.forEach(s => { const c = D.CATEGORIES.find(x => x.id === s.id); if (c) Object.assign(c, s); else D.CATEGORIES.push(s); });
-  const settings = Object.assign({ refundLimit: 20, repSalary: 2800, minutesPerEmail: 4, escalatePhone: '', signature: 'Presela Support', tone: 'Friendly & short', businessHoursOnly: false, autoTagVIP: true }, store.get('settings', {}));
+  const settings = Object.assign({ repSalary: 2800, minutesPerEmail: 4, escalatePhone: '', signature: 'Presela Support', tone: 'Friendly & short', businessHoursOnly: false, autoTagVIP: true }, store.get('settings', {}));
 
   let paused = false, feedFilter = 'all', inboxFilter = 'all', selectedTicket = null, selectedCustomer = null, search = '';
   const feed = [];
@@ -123,9 +123,9 @@
     setTimeout(() => { pushFeed('ai', `Categorized: ${c.name}`, `Confidence ${(t.confidence * 100).toFixed(0)}% · sentiment ${t.sentiment}`, t); refreshLive(); }, 1200);
     setTimeout(() => { pushFeed('lookup', `Found order #${t.order}`, `${t.product} · $${t.amount} · in transit, ETA Dec 24`, t); refreshLive(); }, 2400);
     setTimeout(() => {
-      if (paused || c.mode === 'draft') { t.status = 'pending'; pushFeed('draft', `Draft ready for approval`, `${t.customer.name} · ${c.name}`, t); }
+      if (paused || c.mode === 'draft' || c.action) { t.status = 'pending'; pushFeed('draft', `Draft ready for approval`, `${t.customer.name} · ${c.name}`, t); }
       else if (c.mode === 'human' || t.sentiment === 'angry') { t.status = 'escalated'; pushFeed('escalated', `Escalated to you: ${c.name}`, `${t.customer.name} · "${t.subject}"`, t); toast(`Escalated: ${t.customer.name}`, 'red', 'siren'); }
-      else { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t); toast(`Email sent to ${t.customer.name}`, '', 'send'); }
+      else { t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() }); pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t); toast(`Email sent to ${t.customer.name}`, '', 'send'); }
       refreshLive(true);
     }, 3800);
   }
@@ -148,51 +148,86 @@
   setInterval(() => { const a = document.querySelector('.view.active').id; if (a === 'view-live') renderFeed('#liveFeed'); }, 15000);
 
   // ---------- Inbox ----------
+  const inboxF = { q: '', date: 'all', from: '', to: '', status: 'all', cat: 'all' };
+  function copy(text, label) {
+    (navigator.clipboard?.writeText(text) || Promise.reject()).then(() => toast(`Copied ${label}: ${text}`, '', 'copy'))
+      .catch(() => { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast(`Copied ${label}: ${text}`, '', 'copy'); });
+  }
+  document.addEventListener('click', e => { const b = e.target.closest('[data-copy]'); if (b) { e.stopPropagation(); copy(b.dataset.copy, b.dataset.label); } });
+  function inDate(t) {
+    const age = Date.now() - t.time;
+    if (inboxF.date === 'today') return new Date(t.time).toDateString() === new Date().toDateString();
+    if (inboxF.date === '7') return age < 7 * 86400000;
+    if (inboxF.date === '30') return age < 30 * 86400000;
+    if (inboxF.date === 'custom') {
+      if (inboxF.from && t.time < new Date(inboxF.from + 'T00:00')) return false;
+      if (inboxF.to && t.time > new Date(inboxF.to + 'T23:59:59')) return false;
+    }
+    return true;
+  }
   function renderInbox() {
-    const filters = [['all', 'All'], ['open', 'Open'], ['pending', 'Drafts'], ['escalated', 'Escalated'], ['resolved', 'Resolved'], ...D.CATEGORIES.map(c => [c.id, c.name])];
-    $('#inboxFilters').innerHTML = filters.map(([k, l]) => `<button class="chip ${inboxFilter === k ? 'active' : ''}" data-k="${k}">${l}</button>`).join('');
-    document.querySelectorAll('#inboxFilters .chip').forEach(c => c.onclick = () => { inboxFilter = c.dataset.k; renderInbox(); });
-    const list = D.tickets.filter(t => (inboxFilter === 'all' || t.status === inboxFilter || t.category === inboxFilter) &&
-      (!search || (t.customer.name + t.subject + t.order + t.customer.email + t.product).toLowerCase().includes(search)));
-    $('#ticketList').innerHTML = list.map(t => { const c = catOf(t.category); return `<li class="ticket ${selectedTicket === t.id ? 'active' : ''}" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${ago(t.time)}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}</div></li>`; }).join('') || '<li class="muted" style="padding:12px">No emails match.</li>';
-    document.querySelectorAll('#ticketList .ticket').forEach(el => el.onclick = () => { selectedTicket = el.dataset.id; renderInbox(); });
+    const bar = $('#inboxFilters');
+    if (!bar.dataset.built) {
+      bar.dataset.built = 1; bar.className = 'filters';
+      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="inboxQ" placeholder="Name, email, order #, words…"></div>
+        <div class="filter-row">
+          <select id="fDate"><option value="all">All dates</option><option value="today">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="custom">Pick dates…</option></select>
+          <select id="fStatus"><option value="all">All status</option><option value="pending">Needs you</option><option value="escalated">Escalated</option><option value="resolved">Done</option></select>
+          <select id="fCat"><option value="all">All types</option>${D.CATEGORIES.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+        </div>
+        <div class="filter-row" id="customDates" style="display:none"><input type="date" id="fFrom"><input type="date" id="fTo"></div>
+        <div class="muted" id="inboxCount"></div>`;
+      $('#inboxQ').oninput = e => { inboxF.q = e.target.value.toLowerCase(); renderInbox(); };
+      $('#fDate').onchange = e => { inboxF.date = e.target.value; $('#customDates').style.display = inboxF.date === 'custom' ? 'flex' : 'none'; renderInbox(); };
+      $('#fStatus').onchange = e => { inboxF.status = e.target.value; renderInbox(); };
+      $('#fCat').onchange = e => { inboxF.cat = e.target.value; renderInbox(); };
+      $('#fFrom').onchange = e => { inboxF.from = e.target.value; renderInbox(); };
+      $('#fTo').onchange = e => { inboxF.to = e.target.value; renderInbox(); };
+    }
+    const q = inboxF.q || search;
+    const list = D.tickets.filter(t => (inboxF.status === 'all' || t.status === inboxF.status) && (inboxF.cat === 'all' || t.category === inboxF.cat) && inDate(t) &&
+      (!q || (t.customer.name + t.subject + t.order + t.customer.email + t.product + t.thread.map(m => m.text).join(' ')).toLowerCase().includes(q)));
+    $('#inboxCount').textContent = `${list.length} email${list.length === 1 ? '' : 's'}`;
+    $('#ticketList').innerHTML = list.map(t => { const c = catOf(t.category); return `<li class="ticket ${selectedTicket === t.id ? 'active' : ''}" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${fmtDate(t.time)}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}</div></li>`; }).join('') || '<li class="muted" style="padding:12px">No emails match.</li>';
+    document.querySelectorAll('#ticketList .ticket').forEach(el => el.onclick = () => { selectedTicket = el.dataset.id; renderInbox(); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' }); });
     const t = D.tickets.find(x => x.id === selectedTicket);
-    $('#ticketDetail').innerHTML = t ? ticketDetail(t) : '<div class="empty"><i data-lucide="mail-open"></i><p>Select an email</p></div>';
+    $('#ticketDetail').innerHTML = t ? ticketDetail(t) : '<div class="empty"><i data-lucide="mail-open"></i><p>Tap an email to see the whole thread</p></div>';
     if (t) bindTicketActions(t, '#ticketDetail', renderInbox);
     icons();
   }
+  const fmtDate = (d) => { d = new Date(d); const today = new Date().toDateString() === d.toDateString(); return today ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+  const fmtFull = (d) => new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  function actionBox(t) {
+    const c = catOf(t.category);
+    if (!c.action) return '';
+    if (t.actionDone) return `<div class="action-box done"><i data-lucide="check-circle-2"></i><div><b>Done:</b> ${esc(c.action)}</div></div>`;
+    return `<div class="action-box"><i data-lucide="hand"></i><div style="flex:1"><div class="muted" style="font-size:11px">AI suggests · nothing happens until you click</div><b>${esc(c.action)}</b>${/refund/i.test(c.action) ? ` · $${t.amount}` : ''}</div><button class="btn amber" data-act="action"><i data-lucide="mouse-pointer-click"></i>Take action</button></div>`;
+  }
   function ticketDetail(t) {
     const c = catOf(t.category);
-    const prior = D.tickets.filter(x => x.customer.email === t.customer.email).length;
-    return `<div class="card-head"><div><h3>${esc(t.subject)}</h3><p class="muted">${t.id} · ${esc(t.customer.email)} · ${ago(t.time)}</p></div><div class="row gap"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}</div></div>
-      <div class="context-box">
-        <div class="ctx"><div class="ctx-l"><i data-lucide="shopping-bag"></i>Order</div><div class="ctx-v">#${t.order} · $${t.amount}</div></div>
-        <div class="ctx"><div class="ctx-l"><i data-lucide="truck"></i>Tracking</div><div class="ctx-v">In transit · ETA Dec 24</div></div>
-        <div class="ctx"><div class="ctx-l"><i data-lucide="crown"></i>VIP</div><div class="ctx-v">${t.category === 'cancel_vip' ? 'Cancelled' : 'Active · $39.99/28d'}</div></div>
-        <div class="ctx"><div class="ctx-l"><i data-lucide="package"></i>Product</div><div class="ctx-v">${esc(t.product)}</div></div>
-        <div class="ctx"><div class="ctx-l"><i data-lucide="smile"></i>Sentiment</div><div class="ctx-v" style="color:${t.sentiment === 'neutral' ? 'var(--green)' : 'var(--red)'}">${t.sentiment}</div></div>
-        <div class="ctx"><div class="ctx-l"><i data-lucide="history"></i>Past emails</div><div class="ctx-v">${prior}</div></div>
-      </div>
-      <div class="msg"><div class="msg-head"><div class="avatar" style="background:${t.customer.color};width:28px;height:28px;font-size:11px">${initials(t.customer.name)}</div><b>${esc(t.customer.name)}</b><span>${ago(t.time)}</span></div><p>${esc(t.body)}</p></div>
-      <div class="steps">
-        <div class="step"><i data-lucide="check-circle-2"></i>Categorized as ${c.name} (${(t.confidence * 100).toFixed(0)}% confident)</div>
-        <div class="step"><i data-lucide="check-circle-2"></i>Pulled order #${t.order} from Shopify</div>
-        <div class="step"><i data-lucide="check-circle-2"></i>Checked tracking in ParcelPanel</div>
-        <div class="step"><i data-lucide="check-circle-2"></i>Followed playbook rule: ${c.name}</div>
-      </div>
-      <div class="msg ai"><div class="msg-head"><div class="avatar" style="background:linear-gradient(135deg,#3b82f6,#a855f7);width:28px;height:28px"><i data-lucide="bot" style="width:14px;height:14px"></i></div><b>AI reply</b><span>${t.status === 'resolved' ? 'Sent in ' + t.responseSec + 's' : 'Draft'}</span></div>
-        ${t.status === 'resolved' ? `<p>${esc(t.reply)}</p>` : `<textarea rows="7" class="reply-edit">${esc(t.reply)}</textarea>`}</div>
-      ${t.status !== 'resolved' ? `<div class="approval-actions"><button class="btn green" data-act="send"><i data-lucide="send"></i>Approve & send</button><button class="btn ghost" data-act="teach"><i data-lucide="graduation-cap"></i>Send & save as example</button><button class="btn red" data-act="reject"><i data-lucide="x"></i>Reject</button></div>` : ''}`;
+    const copyBtn = (v, l) => `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>`;
+    return `<div class="thread-head"><h3>${esc(t.subject)}</h3><div class="row gap" style="flex-wrap:wrap;margin-top:6px"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}</div></div>
+      <div class="copy-row">${copyBtn(t.customer.name, 'name')}${copyBtn('#' + t.order, 'order')}${copyBtn(t.customer.email, 'email')}</div>
+      <div class="thread">${t.thread.map(m => `<div class="bubble ${m.from}"><div class="bubble-meta"><b>${m.from === 'us' ? 'You (Presela)' : esc(t.customer.name)}</b> · ${fmtFull(m.time)}</div><p>${esc(m.text)}</p></div>`).join('')}</div>
+      ${t.status !== 'resolved' ? `${actionBox(t)}
+      <div class="reply-box"><div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> AI drafted this reply. Edit if needed.</div>
+        <textarea rows="7" class="reply-edit">${esc(t.reply)}</textarea>
+        <div class="approval-actions"><button class="btn green" data-act="send"><i data-lucide="send"></i>Send reply</button><button class="btn ghost" data-act="teach"><i data-lucide="graduation-cap"></i>Send & teach AI</button><button class="btn red" data-act="reject"><i data-lucide="x"></i>Skip</button></div></div>` : actionBox(t)}`;
   }
   function bindTicketActions(t, root, rerender) {
     const r = $(root);
     r.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
-      const ta = b.closest('.approval, .detail-card')?.querySelector('.reply-edit');
-      if (ta) t.reply = ta.value;
-      if (b.dataset.act === 'reject') { t.status = 'escalated'; toast('Rejected and moved to escalations', 'red', 'x'); }
+      if (b.dataset.act === 'action') {
+        const c = catOf(t.category);
+        if (!confirm(`${c.action}${/refund/i.test(c.action) ? ' ($' + t.amount + ')' : ''} for ${t.customer.name}, order #${t.order}?`)) return;
+        t.actionDone = true; pushFeed('lookup', `Action taken: ${c.action}`, `${t.customer.name} · #${t.order}`, t); toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); return;
+      }
+      const ta = r.querySelector('.reply-edit'); if (ta) t.reply = ta.value;
+      if (b.dataset.act === 'reject') { t.status = 'resolved'; toast('Skipped, no email sent', 'red', 'x'); }
       else {
-        t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
-        if (b.dataset.act === 'teach') { const c = catOf(t.category); c.example = t.reply; saveCats(); toast('Sent & saved as a training example', '', 'graduation-cap'); }
+        t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() });
+        pushFeed('sent', `Email sent to ${t.customer.name}`, t.reply.split('\n').filter(Boolean)[1] || '', t);
+        if (b.dataset.act === 'teach') { catOf(t.category).example = t.reply; saveCats(); toast('Sent & saved as a training example', '', 'graduation-cap'); }
         else toast(`Email sent to ${t.customer.name}`, '', 'send');
       }
       updateBadges(); rerender();
@@ -207,13 +242,15 @@
       <div style="text-align:right"><div class="muted" style="font-size:11px">AI confidence</div><div class="confidence"><div style="width:${t.confidence * 100}%"></div></div></div></div>
       <div class="msg" style="margin-bottom:8px"><p>${esc(t.body)}</p></div>
       <textarea rows="5" class="reply-edit">${esc(t.reply)}</textarea>
-      <div class="approval-actions"><button class="btn green" data-act="send"><i data-lucide="send"></i>${status === 'escalated' ? 'Send reply' : 'Approve & send'}</button><button class="btn ghost" data-act="teach"><i data-lucide="graduation-cap"></i>Send & teach AI</button>${status === 'pending' ? '<button class="btn red" data-act="reject"><i data-lucide="x"></i>Reject</button>' : ''}</div></div>`; }).join('') || `<div class="empty" style="padding:40px"><i data-lucide="party-popper"></i><p>${emptyMsg}</p></div>`;
+      <div class="approval-actions"><button class="btn green" data-act="send"><i data-lucide="send"></i>${status === 'escalated' ? 'Send reply' : 'Approve & send'}</button><button class="btn ghost" data-act="teach"><i data-lucide="graduation-cap"></i>Send & teach AI</button>${c.action && !t.actionDone ? `<button class="btn amber" data-open="${t.id}"><i data-lucide="hand"></i>Open to take action</button>` : ''}${status === 'pending' ? '<button class="btn red" data-act="reject"><i data-lucide="x"></i>Reject</button>' : ''}</div></div>`; }).join('') || `<div class="empty" style="padding:40px"><i data-lucide="party-popper"></i><p>${emptyMsg}</p></div>`;
     document.querySelectorAll(sel + ' .approval').forEach(card => { const t = D.tickets.find(x => x.id === card.dataset.id);
+      card.querySelector('.approval-head').style.cursor = 'pointer'; card.querySelector('.approval-head').onclick = () => { selectedTicket = t.id; go('inbox'); };
       card.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { t.reply = card.querySelector('.reply-edit').value;
         if (b.dataset.act === 'reject') { t.status = 'escalated'; toast('Moved to escalations', 'red', 'x'); }
-        else { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
+        else { t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() }); pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
           if (b.dataset.act === 'teach') { catOf(t.category).example = t.reply; saveCats(); toast('Sent & AI learned from your edit', '', 'graduation-cap'); } else toast(`Email sent to ${t.customer.name}`, '', 'send'); }
-        updateBadges(); cardList(sel, status, emptyMsg); }); });
+        updateBadges(); cardList(sel, status, emptyMsg); });
+      const ob = card.querySelector('[data-open]'); if (ob) ob.onclick = () => { selectedTicket = t.id; go('inbox'); }; });
     icons();
   }
   $('#approveAll').onclick = () => { const p = D.tickets.filter(t => t.status === 'pending'); p.forEach(t => { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, '', t); }); toast(`${p.length} emails sent`, '', 'send'); updateBadges(); render('approvals'); };
@@ -246,7 +283,7 @@
   }
 
   // ---------- Playbook ----------
-  function saveCats() { store.set('categories', D.CATEGORIES.map(({ id, name, icon, color, mode, rule, example }) => ({ id, name, icon, color, mode, rule, example }))); }
+  function saveCats() { store.set('categories_v2', D.CATEGORIES.map(({ id, name, icon, color, mode, rule, example }) => ({ id, name, icon, color, mode, rule, example }))); }
   function renderPlaybook() {
     $('#playbookList').innerHTML = D.CATEGORIES.map(c => `<div class="rule" data-id="${c.id}">
       <div><div class="rule-name"><span class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></span><input type="text" class="f-name" value="${esc(c.name)}"></div>
@@ -262,7 +299,7 @@
 
   // ---------- Automations ----------
   function renderAutomations() {
-    $('#autoList').innerHTML = D.CATEGORIES.map(c => `<div class="auto-row"><div class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${c.mode === 'auto' ? 'AI replies on its own' : c.mode === 'draft' ? 'AI drafts, you approve' : 'Always goes to you'}</p></div>
+    $('#autoList').innerHTML = '<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Everything starts on <b>Draft</b>. Refunds, cancels, replacements and chargeback refunds <b>never run automatically</b>. You press Take action.</div></div>' + D.CATEGORIES.map(c => `<div class="auto-row"><div class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${c.mode === 'auto' ? 'AI sends the reply on its own' : c.mode === 'draft' ? 'AI drafts, you click send' : 'Always goes to you'}${c.action ? ' · <span style="color:var(--amber)">Action (' + esc(c.action) + ') always needs your click</span>' : ''}</p></div>
       <div class="seg" data-id="${c.id}">${['auto', 'draft', 'human'].map(m => `<button data-m="${m}" class="${c.mode === m ? 'active' : ''}">${{ auto: 'Auto-send', draft: 'Draft', human: 'Human' }[m]}</button>`).join('')}</div></div>`).join('');
     document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => { const c = catOf(s.dataset.id); c.mode = b.dataset.m; saveCats(); renderAutomations(); toast(`${c.name} → ${b.textContent}`, '', 'workflow'); }));
     icons();
@@ -278,7 +315,7 @@
       ['Reign CRM', 'VIP membership lookups and instant cancels.', 'crown', '#f59e0b', 'Next'],
       ['Supabase', 'Database + realtime live feed.', 'database', '#22c55e', 'Next'],
       ['Phone alerts', 'Push / SMS when something is escalated.', 'bell-ring', '#ef4444', 'Later'],
-      ['Chargeback alerts', 'Ethoca / Verifi alerts once BIN & CAID arrive.', 'shield-alert', '#ef4444', 'Later'],
+      ['Chargeback alerts', 'Ethoca / Verifi alerts once BIN & CAID arrive. Flags only, you decide.', 'shield-alert', '#ef4444', 'Later'],
       ['Facebook & Instagram DMs', 'Answer comments and DMs with the same playbook.', 'message-circle', '#3b82f6', 'Later'],
     ];
     $('#intGrid').innerHTML = ints.map(([n, d, i, c, s]) => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${i}"></i></div><div style="flex:1"><b>${n}</b></div><span class="tag ${s === 'Next' ? 'amber' : ''}">${s === 'Next' ? 'Phase 1' : 'Phase 2'}</span></div><p class="muted">${d}</p><button class="btn ghost sm" onclick="alert('Add the API key in .env, see README')"><i data-lucide="plug"></i>Connect</button></div>`).join('');
@@ -287,7 +324,7 @@
 
   // ---------- Settings ----------
   function renderSettings() {
-    const f = [['refundLimit', 'Auto-refund limit ($)', 'AI can refund up to this amount without asking you.', 'number'], ['repSalary', 'Rep salary you\'re saving ($/mo)', 'Used for the money-saved card.', 'number'],
+    const f = [['repSalary', 'Rep salary you\'re saving ($/mo)', 'Used for the money-saved card.', 'number'],
       ['minutesPerEmail', 'Minutes a human takes per email', 'Used for hours-saved.', 'number'], ['escalatePhone', 'Escalation phone number', 'Gets a text for chargebacks and angry customers.', 'text'],
       ['signature', 'Email signature', 'Added to every reply.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select']];
     $('#settingsForm').innerHTML = f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'select' ? `<select data-k="${k}">${['Friendly & short', 'Professional', 'Warm & detailed'].map(o => `<option ${settings[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(settings[k])}">`}</div>`).join('');

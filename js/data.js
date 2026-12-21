@@ -1,28 +1,28 @@
 // Demo data. Replace with live data from the worker / Supabase later.
 window.SUPPORT_DATA = (() => {
   const CATEGORIES = [
-    { id: 'tracking', name: 'Where is my order', icon: 'truck', color: '#3b82f6', mode: 'auto',
+    { id: 'tracking', action: null,  name: 'Where is my order', icon: 'truck', color: '#3b82f6', mode: 'draft',
       rule: 'Look up the order in Shopify and tracking in ParcelPanel. Give the status, carrier link and ETA. Delivery is 3–5 business days, ships within 24 hours.',
       example: 'Hi {first_name},\n\nGreat news, your order #{order} is on its way! It\'s currently {status} and should arrive by {eta}.\n\nTrack it here: {tracking_url}\n\nPresela Support' },
-    { id: 'cancel_vip', name: 'Cancel VIP', icon: 'crown', color: '#a855f7', mode: 'auto',
+    { id: 'cancel_vip', action: 'Cancel VIP membership in Reign',  name: 'Cancel VIP', icon: 'crown', color: '#a855f7', mode: 'draft',
       rule: 'Cancel immediately in Reign. No retention offers. Confirm the cancel and say no more charges will happen. Never stall: a slow cancel becomes a chargeback.',
       example: 'Hi {first_name},\n\nYour VIP membership has been cancelled. You won\'t be charged again.\n\nIf you have any other questions, just reply here.\n\nPresela Support' },
-    { id: 'unknown_charge', name: 'What is this charge', icon: 'credit-card', color: '#f59e0b', mode: 'draft',
+    { id: 'unknown_charge', action: 'Cancel VIP + refund last charge',  name: 'What is this charge', icon: 'credit-card', color: '#f59e0b', mode: 'draft',
       rule: 'Explain the charge (order or VIP membership), show the date and amount, offer to cancel VIP on the spot. Refund the last VIP charge if under the auto-refund limit.',
       example: 'Hi {first_name},\n\nThat charge of {amount} on {date} is for {description}. If you don\'t want the VIP membership, I\'ve cancelled it for you and refunded the last charge.\n\nPresela Support' },
-    { id: 'refund', name: 'Refund / return', icon: 'rotate-ccw', color: '#06b6d4', mode: 'draft',
+    { id: 'refund', action: 'Refund order in Shopify',  name: 'Refund / return', icon: 'rotate-ccw', color: '#06b6d4', mode: 'draft',
       rule: '30-day money back guarantee. Auto-approve under the refund limit. Ask for a photo only if damaged. Over the limit goes to a human.',
       example: 'Hi {first_name},\n\nNo problem at all. I\'ve processed a refund of {amount} to your original payment method. It should show in 5–10 business days.\n\nPresela Support' },
-    { id: 'damaged', name: 'Damaged / wrong item', icon: 'package-x', color: '#ef4444', mode: 'draft',
+    { id: 'damaged', action: 'Send free replacement',  name: 'Damaged / wrong item', icon: 'package-x', color: '#ef4444', mode: 'draft',
       rule: 'Apologize, ask for a photo, then offer a free replacement or full refund.',
       example: 'Hi {first_name},\n\nSo sorry about that! Could you send a quick photo of the item? As soon as we get it, we\'ll send a free replacement or a full refund, your choice.\n\nPresela Support' },
-    { id: 'product_q', name: 'Product question', icon: 'help-circle', color: '#22c55e', mode: 'auto',
+    { id: 'product_q', action: null,  name: 'Product question', icon: 'help-circle', color: '#22c55e', mode: 'draft',
       rule: 'Answer from the product page and FAQ only. Never make up specs.',
       example: 'Hi {first_name},\n\nGreat question! {answer}\n\nPresela Support' },
-    { id: 'chargeback', name: 'Chargeback threat', icon: 'shield-alert', color: '#ef4444', mode: 'human',
+    { id: 'chargeback', action: 'Full refund to stop dispute',  name: 'Chargeback threat', icon: 'shield-alert', color: '#ef4444', mode: 'human',
       rule: 'Always escalate to a human. Send phone alert. Offer an immediate refund to prevent the dispute.',
       example: 'Hi {first_name},\n\nI\'m sorry for the trouble. I\'ve issued a full refund of {amount} right now so you don\'t need to contact your bank. You\'ll see it in 5–10 business days.\n\nPresela Support' },
-    { id: 'address', name: 'Change address', icon: 'map-pin', color: '#3b82f6', mode: 'draft',
+    { id: 'address', action: 'Update shipping address in Shopify',  name: 'Change address', icon: 'map-pin', color: '#3b82f6', mode: 'draft',
       rule: 'If not yet fulfilled, update in Shopify. If shipped, explain it can\'t be changed and give tracking.',
       example: 'Hi {first_name},\n\nDone! I\'ve updated your shipping address to:\n{address}\n\nPresela Support' },
   ];
@@ -68,7 +68,7 @@ window.SUPPORT_DATA = (() => {
     const order = 1000 + Math.floor(Math.random() * 900);
     const product = rand(PRODUCTS);
     const c = CATEGORIES.find(x => x.id === cat);
-    const status = c.mode === 'human' ? 'escalated' : c.mode === 'draft' ? (Math.random() < .5 ? 'pending' : 'resolved') : 'resolved';
+    const status = minutesAgo < 600 ? (c.mode === 'human' ? 'escalated' : 'pending') : (Math.random() < .85 ? 'resolved' : 'pending');
     const conf = c.mode === 'human' ? 0.4 + Math.random() * .2 : 0.82 + Math.random() * .17;
     const amount = (9.95 + Math.floor(Math.random() * 3) * 5).toFixed(2);
     const reply = c.example
@@ -76,18 +76,27 @@ window.SUPPORT_DATA = (() => {
       .replaceAll('{eta}', 'Dec 24').replaceAll('{tracking_url}', 'track.presela.com/' + order)
       .replaceAll('{amount}', '$' + amount).replaceAll('{date}', 'Dec 18').replaceAll('{description}', 'your VIP membership')
       .replaceAll('{answer}', 'Yes, it makes a great gift and ships in 24 hours.').replaceAll('{address}', '123 Main St, Phoenix AZ');
-    return {
+    const o = {
       id: 'T-' + String(ticketSeq++).padStart(4, '0'),
       customer: { name: `${first} ${last}`, first, email: `${first.toLowerCase()}${Math.floor(Math.random() * 99)}@gmail.com`, color: rand(COLORS) },
       category: cat, subject: rand(SUBJECTS[cat]), body: BODIES[cat], order, product, amount,
       status, confidence: conf, reply, sentiment: cat === 'chargeback' ? 'angry' : Math.random() < .2 ? 'upset' : 'neutral',
       responseSec: 8 + Math.floor(Math.random() * 40),
       time: new Date(Date.now() - minutesAgo * 60000),
+      actionDone: false,
     };
+    const t0 = Date.now() - minutesAgo * 60000;
+    o.thread = [{ from: 'customer', text: o.body, time: new Date(t0) }];
+    if (Math.random() < .35) {
+      o.thread.unshift({ from: 'customer', text: 'Hi, I placed order #' + order + ' for the ' + product + '. Just checking in.', time: new Date(t0 - 2 * 86400000) },
+        { from: 'us', text: 'Hi ' + first + ',\n\nThanks for reaching out! Your order is being prepared and ships within 24 hours.\n\nPresela Support', time: new Date(t0 - 2 * 86400000 + 3600000) });
+    }
+    if (status === 'resolved') o.thread.push({ from: 'us', text: reply, time: new Date(t0 + 120000) });
+    return o;
   }
 
   const tickets = [];
-  for (let i = 0; i < 60; i++) tickets.push(makeTicket(i * 9 + Math.floor(Math.random() * 6)));
+  for (let i = 0; i < 60; i++) tickets.push(makeTicket(i * 420 + Math.floor(Math.random() * 300)));
 
   const days = [];
   for (let i = 13; i >= 0; i--) {
