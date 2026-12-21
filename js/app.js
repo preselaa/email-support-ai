@@ -51,6 +51,28 @@
     $('#toasts').appendChild(t); icons(); setTimeout(() => t.remove(), 3500);
   }
 
+  // Custom dialog (replaces browser confirm/prompt/alert)
+  function modal({ title, body = '', icon = 'help-circle', tone = 'blue', confirm = 'Confirm', cancel = 'Cancel', input = null, details = [] }) {
+    return new Promise(resolve => {
+      const el = document.createElement('div'); el.className = 'modal-overlay';
+      el.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-icon ${tone}"><i data-lucide="${icon}"></i></div>
+        <h3 class="modal-title">${title}</h3>${body ? `<p class="modal-body">${body}</p>` : ''}
+        ${details.length ? `<div class="modal-details">${details.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}
+        ${input !== null ? `<input type="text" class="modal-input" placeholder="${esc(input)}">` : ''}
+        <div class="modal-actions">${cancel ? `<button class="btn ghost" data-r="0">${cancel}</button>` : ''}<button class="btn ${tone === 'red' ? 'danger' : tone === 'amber' ? 'amber' : tone === 'green' ? 'green' : ''}" data-r="1">${confirm}</button></div></div>`;
+      document.body.appendChild(el); icons();
+      requestAnimationFrame(() => el.classList.add('show'));
+      const inp = el.querySelector('.modal-input'); (inp || el.querySelector('[data-r="1"]')).focus();
+      const done = (v) => { el.classList.remove('show'); setTimeout(() => el.remove(), 180); document.removeEventListener('keydown', key); resolve(v); };
+      const key = (e) => { if (e.key === 'Escape') done(input !== null ? null : false); if (e.key === 'Enter') el.querySelector('[data-r="1"]').click(); };
+      document.addEventListener('keydown', key);
+      el.onclick = (e) => { if (e.target === el) done(input !== null ? null : false); };
+      el.querySelectorAll('[data-r]').forEach(b => b.onclick = () => done(b.dataset.r === '1' ? (input !== null ? (inp.value.trim() || null) : true) : (input !== null ? null : false)));
+    });
+  }
+  window.modal = modal;
+
   // ---------- Stats ----------
   function stats() {
     const today = D.tickets.filter(t => Date.now() - t.time < 86400000);
@@ -214,6 +236,37 @@
   }
   const fmtDate = (d) => { d = new Date(d); const today = new Date().toDateString() === d.toDateString(); return today ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
   const fmtFull = (d) => new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const openThreads = new Set();
+  function renderThread(t) {
+    const msgs = t.thread, n = msgs.length, fromCust = msgs.filter(m => m.from === 'customer').length;
+    const last = msgs[n - 1], expanded = openThreads.has(t.id) || n <= 4;
+    const waiting = last.from === 'customer';
+    const summary = `<div class="thread-summary">
+      <div class="ts-item"><i data-lucide="mail"></i><b>${n}</b> message${n === 1 ? '' : 's'}</div>
+      <div class="ts-item"><i data-lucide="user"></i>${fromCust} from customer</div>
+      <div class="ts-item"><i data-lucide="reply"></i>${n - fromCust} from you</div>
+      <div class="ts-item"><i data-lucide="calendar"></i>Started ${fmtDate(msgs[0].time)}</div>
+      <div class="ts-status ${waiting ? 'wait' : 'ok'}"><i data-lucide="${waiting ? 'hourglass' : 'check-circle-2'}"></i>${waiting ? 'Waiting on you' : 'You replied last'}</div>
+      ${n > 4 ? `<button class="ts-toggle" data-thread-toggle="${t.id}">${expanded ? 'Collapse' : 'Expand all'}</button>` : ''}</div>`;
+    const card = (m, i) => {
+      const us = m.from === 'us';
+      return `<div class="tmsg ${us ? 'us' : 'cust'} ${i === n - 1 ? 'latest' : ''}">
+        <div class="tmsg-dot">${us ? '<i data-lucide="store"></i>' : initials(t.customer.name)}</div>
+        <div class="tmsg-card"><div class="tmsg-head"><b>${us ? 'You · Presela' : esc(t.customer.name)}</b>${i === n - 1 ? '<span class="tag blue">Latest</span>' : ''}<span class="tmsg-num">#${i + 1}</span><span class="tmsg-time">${fmtFull(m.time)}</span></div>
+        <p>${esc(m.text)}</p></div></div>`;
+    };
+    let items = [], lastDay = '';
+    const sep = (m) => { const d = new Date(m.time).toDateString(); if (d === lastDay) return ''; lastDay = d; return `<div class="tday"><span>${new Date(m.time).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</span></div>`; };
+    if (expanded) msgs.forEach((m, i) => items.push(sep(m) + card(m, i)));
+    else {
+      items.push(sep(msgs[0]) + card(msgs[0], 0));
+      items.push(`<button class="tcollapsed" data-thread-toggle="${t.id}"><i data-lucide="chevrons-up-down"></i>Show ${n - 3} earlier message${n - 3 === 1 ? '' : 's'}</button>`);
+      lastDay = '';
+      [n - 2, n - 1].forEach(i => items.push(sep(msgs[i]) + card(msgs[i], i)));
+    }
+    return summary + `<div class="tline">${items.join('')}</div>`;
+  }
+  document.addEventListener('click', e => { const b = e.target.closest('[data-thread-toggle]'); if (!b) return; const id = b.dataset.threadToggle; openThreads.has(id) ? openThreads.delete(id) : openThreads.add(id); const v = document.querySelector('.view.active').id; v === 'view-customers' ? renderCustomers() : renderInbox(); });
   function actionBox(t) {
     const c = catOf(t.category);
     if (!c.action) return '';
@@ -225,7 +278,7 @@
     const copyBtn = (v, l) => `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>`;
     return `<div class="thread-head"><h3>${esc(t.subject)}</h3><div class="row gap" style="flex-wrap:wrap;margin-top:6px"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}</div></div>
       <div class="copy-row">${copyBtn(t.customer.name, 'name')}${copyBtn('#' + t.order, 'order')}${copyBtn(t.customer.email, 'email')}</div>
-      <div class="thread">${t.thread.map(m => `<div class="bubble ${m.from}"><div class="bubble-meta"><b>${m.from === 'us' ? 'You (Presela)' : esc(t.customer.name)}</b> · ${fmtFull(m.time)}</div><p>${esc(m.text)}</p></div>`).join('')}</div>
+      ${renderThread(t)}
       ${t.status !== 'resolved' ? `${actionBox(t)}
       <div class="reply-box"><div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> AI drafted this reply. Edit if needed.</div>
         <textarea rows="7" class="reply-edit">${esc(t.reply)}</textarea>
@@ -233,14 +286,17 @@
   }
   function bindTicketActions(t, root, rerender) {
     const r = $(root);
-    r.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+    r.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
       if (b.dataset.act === 'action') {
         const c = catOf(t.category);
-        if (!confirm(`${c.action}${/refund/i.test(c.action) ? ' ($' + t.amount + ')' : ''} for ${t.customer.name}, order #${t.order}?`)) return;
+        const ok = await modal({ title: c.action, icon: /refund/i.test(c.action) ? 'badge-dollar-sign' : /cancel/i.test(c.action) ? 'crown' : 'mouse-pointer-click', tone: 'amber', confirm: 'Yes, do it', body: 'This only runs because you clicked. Double-check before confirming.',
+          details: [['Customer', t.customer.name], ['Order', '#' + t.order], ...(/refund/i.test(c.action) ? [['Amount', '$' + t.amount]] : [])] });
+        if (!ok) return;
         if (B.live) { B.act(t.id, 'run_suggested').then(r => { if (r?.status === 'manual') toast(r.detail, 'red', 'hand'); return B.refreshTicket(t.id, D); }).then(() => { toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); }).catch(err => toast(err.message, 'red', 'alert-triangle')); return; }
         t.actionDone = true; pushFeed('lookup', `Action taken: ${c.action}`, `${t.customer.name} · #${t.order}`, t); toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); return;
       }
       const ta = r.querySelector('.reply-edit'); if (ta) t.reply = ta.value;
+      if (b.dataset.act === 'reject' && !(await modal({ title: 'Skip this email?', body: 'No reply will be sent. It will be marked done.', icon: 'x-circle', tone: 'red', confirm: 'Skip email' }))) return;
       if (B.live) {
         const type = b.dataset.act === 'reject' ? 'skip' : 'send_reply';
         B.act(t.id, type, { body: t.reply, teach: b.dataset.act === 'teach' }).then(() => B.refreshTicket(t.id, D)).then(() => { toast(type === 'skip' ? 'Skipped' : `Email sent to ${t.customer.name}`, '', 'send'); updateBadges(); rerender(); }).catch(err => toast(err.message, 'red', 'alert-triangle'));
@@ -349,7 +405,7 @@
     }));
     icons();
   }
-  $('#addRule').onclick = () => { const n = prompt('Category name (e.g. "Wholesale inquiry")'); if (!n) return; D.CATEGORIES.push({ id: 'c' + Date.now(), name: n, icon: 'tag', color: '#8b5cf6', mode: 'draft', rule: '', example: 'Hi {first_name},\n\n\n\nPresela Support' }); saveCats(); renderPlaybook(); };
+  $('#addRule').onclick = async () => { const n = await modal({ title: 'New email type', body: 'The AI will start sorting emails into this type.', icon: 'tag', confirm: 'Add type', input: 'e.g. Wholesale inquiry' }); if (!n) return; D.CATEGORIES.push({ id: 'c' + Date.now(), name: n, icon: 'tag', color: '#8b5cf6', mode: 'draft', rule: '', example: 'Hi {first_name},\n\n\n\nPresela Support' }); saveCats(); renderPlaybook(); };
 
   // ---------- Automations ----------
   function renderAutomations() {
@@ -372,7 +428,7 @@
       ['Chargeback alerts', 'Ethoca / Verifi alerts once BIN & CAID arrive. Flags only, you decide.', 'shield-alert', '#ef4444', 'Later'],
       ['Facebook & Instagram DMs', 'Answer comments and DMs with the same playbook.', 'message-circle', '#3b82f6', 'Later'],
     ];
-    $('#intGrid').innerHTML = ints.map(([n, d, i, c, s]) => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${i}"></i></div><div style="flex:1"><b>${n}</b></div><span class="tag ${s === 'Next' ? 'amber' : ''}">${s === 'Next' ? 'Phase 1' : 'Phase 2'}</span></div><p class="muted">${d}</p><button class="btn ghost sm" onclick="alert('Add the API key in .env, see README')"><i data-lucide="plug"></i>Connect</button></div>`).join('');
+    $('#intGrid').innerHTML = ints.map(([n, d, i, c, s]) => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${i}"></i></div><div style="flex:1"><b>${n}</b></div><span class="tag ${s === 'Next' ? 'amber' : ''}">${s === 'Next' ? 'Phase 1' : 'Phase 2'}</span></div><p class="muted">${d}</p><button class="btn ghost sm" onclick="modal({title:'Connect ${n}',body:'Add its API key to your Supabase secrets (.env.example lists every key). Steps are in the README.',icon:'plug',confirm:'Got it',cancel:''})"><i data-lucide="plug"></i>Connect</button></div>`).join('');
     icons();
   }
 
