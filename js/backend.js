@@ -51,9 +51,14 @@ window.Backend = (() => {
 
   // type: 'send_reply' | 'run_suggested' | 'skip'
   B.act = async (ticketId, type, extra = {}) => {
-    const { data, error } = await sb.functions.invoke('take-action', { body: { ticket_id: ticketId, type, ...extra } });
+    const { data, error } = await sb.functions.invoke('take-action', { body: { ticket_id: ticketId, type, ...extra }, headers: await authHeaders() });
     if (error) throw new Error(await errText(error)); if (data?.error) throw new Error(data.error); return data;
   };
+  // Logged in -> the session is sent automatically. Otherwise (testing, no login) use the setup password.
+  async function authHeaders() {
+    const { data } = await sb.auth.getSession(); if (data?.session) return {};
+    return { 'x-setup-token': sessionStorage.getItem('psa_setup') || await B.unlock() };
+  }
   async function errText(error) { try { const j = await error.context.json(); return j.error || error.message; } catch { return error.message; } }
 
   B.savePlaybook = (storeId, c) => sb.from('playbook').upsert({ store_id: storeId, id: c.id, name: c.name, icon: c.icon, color: c.color, mode: c.mode, rule: c.rule, example: c.example }, { onConflict: 'store_id,id' });
@@ -75,7 +80,7 @@ window.Backend = (() => {
     return data;
   };
   B.fetchNow = async (storeId) => {
-    const { data, error } = await sb.functions.invoke('process-inbox', { body: { store_id: storeId } });
+    const { data, error } = await sb.functions.invoke('process-inbox', { body: { store_id: storeId }, headers: await authHeaders() });
     if (error) throw new Error(await errText(error)); if (!data?.ok) throw new Error(data?.error || 'Failed');
     const r = data.results?.[0] || {}; if (r.error) throw new Error(r.error); return r;
   };

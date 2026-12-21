@@ -1,4 +1,5 @@
 // Called only when YOU click a button: Send reply, Skip, or Take action. Uses the ticket's own store keys.
+import { allowed } from '../_shared/guard.ts';
 import { db, json, cors, event } from '../_shared/db.ts';
 import { loadCreds } from '../_shared/creds.ts';
 import { AtomicMail } from '../_shared/mail.ts';
@@ -7,6 +8,7 @@ import { Reign } from '../_shared/reign.ts';
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (!(await allowed(req))) return json({ error: 'Not allowed. Enter your setup password (or sign in).' }, 401);
   try {
     const { ticket_id, type, body, teach } = await req.json();
     const { data: t } = await db.from('tickets').select('*, customers(*)').eq('id', ticket_id).single();

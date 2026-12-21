@@ -60,24 +60,30 @@ insert into playbook_templates (id, sort, name, icon, color, mode, action_type, 
  'Look up the order and tracking. Give the status, tracking link and ETA. Use this store''s shipping times.',
  E'Hi {first_name},\n\nGreat news, your order #{order} is on its way! It''s currently {status}.\n\nTrack it here: {tracking_url}\n\n{signature}'),
 ('cancel_vip',2,'Cancel membership','crown','#a855f7','draft','cancel_vip','Cancel membership',
- 'Confirm the cancel. No retention offers. Say no more charges will happen. Never stall. (Turn this type off if the store has no membership.)',
- E'Hi {first_name},\n\nYour membership has been cancelled. You won''t be charged again.\n\n{signature}'),
-('unknown_charge',3,'What is this charge','credit-card','#f59e0b','draft','refund_last_charge','Cancel membership + refund last charge',
- 'Explain the charge (order or membership) with date and amount. Offer to cancel the membership.',
- E'Hi {first_name},\n\nThat charge is for {description}. If you don''t want it, I''ve cancelled it and refunded the last charge.\n\n{signature}'),
-('refund',4,'Refund / return','rotate-ccw','#06b6d4','draft','refund','Refund order in Shopify',
+ 'They asked to cancel. Cancel, confirm, say there will be no further recurring charges. No retention questions, no "why are you leaving", and do not bring up refunds they did not ask for. (Turn this type off if the store has no membership.)',
+ E'Hi {first_name},\n\nOf course. I''ve cancelled your membership as requested, and there will be no further recurring charges.\n\nSorry to see you go, and if you ever need anything else, just reply here.\n\n{signature}'),
+('unknown_charge',3,'What is this charge','credit-card','#f59e0b','draft',null,null,
+ 'They only asked what a charge is. EXPLAIN it, do not cancel and do not refund (they did not ask). Say what the charge is (the membership, the amount, the date) using only what the order data shows. Mention the 10-day trial and the membership emails only if the data confirms them. End by offering to cancel right away if they want that.',
+ E'Hi {first_name},\n\nThank you for reaching out. I understand why an unexpected charge would be concerning.\n\nI''ve reviewed your account and the {amount} charge on {date} is for your membership, which was joined with your original order. {trial_line}\n\nIf you''d rather not continue, just tell me and I''ll cancel it right away so there are no further charges.\n\n{signature}'),
+('never_signed_up',4,'"I never signed up"','user-x','#f59e0b','draft',null,null,
+ 'Calm, no defensiveness, no accusing them. State only what the records verify: when the membership was added and what was sent. Never claim an email, trial or sign-up that the data does not show. Do not cancel or refund unless they ask. Offer to cancel immediately. If the records do NOT show a clear sign-up, say so honestly and escalate to the owner.',
+ E'Hi {first_name},\n\nThank you for reaching out, and I understand your concern. I''ve reviewed your account to clarify what happened.\n\n{verified_details}\n\nIf you don''t want to remain a member, I can cancel it right now so there are no further charges.\n\n{signature}'),
+('multi_refund',5,'Refund my previous charges','banknote','#06b6d4','draft','refund_last_charge','Cancel membership + refund last charge',
+ 'They want several past charges back. Cancel the membership, then as a goodwill gesture refund only the most recent charge and explain earlier billing cycles have passed. Do not just say no. If they email again and push, escalate to the owner with a suggested larger or partial goodwill refund. Never argue the same defence a third time.',
+ E'Hi {first_name},\n\nThank you for reaching out. I''ve reviewed your account and these payments relate to your membership.\n\nYour membership is now cancelled, so there will be no further charges. The earlier billing cycles have already passed, but as a gesture of goodwill I''m refunding your most recent payment of {amount}. It should appear in 3–5 business days, depending on your bank.\n\n{signature}'),
+('refund',6,'Refund / return','rotate-ccw','#06b6d4','draft','refund','Refund order in Shopify',
  'Follow this store''s refund policy. Be kind and quick.',
  E'Hi {first_name},\n\nNo problem. I''ve refunded {amount} to your original payment method. It should show in 5–10 business days.\n\n{signature}'),
-('damaged',5,'Damaged / wrong item','package-x','#ef4444','draft','replacement','Send free replacement',
+('damaged',7,'Damaged / wrong item','package-x','#ef4444','draft','replacement','Send free replacement',
  'Apologize, ask for a photo, offer a free replacement or full refund.',
  E'Hi {first_name},\n\nSo sorry about that! Could you send a quick photo? Then we''ll send a free replacement or a full refund, your choice.\n\n{signature}'),
-('product_q',6,'Product question','help-circle','#22c55e','draft',null,null,
+('product_q',8,'Product question','help-circle','#22c55e','draft',null,null,
  'Answer from the product page and FAQ only. Never make up specs.',
  E'Hi {first_name},\n\nGreat question! {answer}\n\n{signature}'),
-('chargeback',7,'Chargeback threat','shield-alert','#ef4444','human','refund','Full refund to stop dispute',
- 'Always goes to a human. Offer an immediate refund so they don''t go to the bank.',
- E'Hi {first_name},\n\nI''m sorry for the trouble. I''ve issued a full refund of {amount} so you don''t need to contact your bank.\n\n{signature}'),
-('address',8,'Change address','map-pin','#3b82f6','draft','update_address','Update shipping address in Shopify',
+('chargeback',9,'Chargeback / bank / fraud threat','shield-alert','#ef4444','human','refund','Cancel + refund to stop dispute',
+ 'They say they will contact their bank, file a chargeback or call it fraud, or they have emailed three or more times. Always goes to the owner. Suggested reply: cancel the membership and refund immediately as a goodwill gesture, short and professional. No long re-explaining, no admitting fraud, no begging.',
+ E'Hi {first_name},\n\nThank you for reaching out. I''ve reviewed your account and understand you''d like this resolved right away.\n\nI''ve cancelled your membership so there will be no further charges, and as a gesture of goodwill I''ve processed a refund to your original payment method. Please allow 3–5 business days for it to appear.\n\n{signature}'),
+('address',10,'Change address','map-pin','#3b82f6','draft','update_address','Update shipping address in Shopify',
  'If not shipped, update the address. If shipped, explain and give tracking.',
  E'Hi {first_name},\n\nDone! I''ve updated your shipping address.\n\n{signature}')
 on conflict (id) do nothing;
@@ -278,6 +284,6 @@ do $$ declare sid uuid; begin
   if sid is not null then
     update playbook set rule = 'Look up the order and tracking. Give the status, tracking link and ETA. Ships within 24 hours, delivery 3–5 business days.' where store_id = sid and id = 'tracking';
     update playbook set rule = '30-day money back guarantee. Be kind and quick.' where store_id = sid and id = 'refund';
-    update playbook set name = 'Cancel VIP', rule = 'Confirm the cancel. No retention offers. Say no more charges will happen. Never stall: a slow cancel becomes a chargeback.', action_label = 'Cancel VIP membership in Reign' where store_id = sid and id = 'cancel_vip';
+    update playbook set name = 'Cancel VIP', action_label = 'Cancel VIP membership in Reign' where store_id = sid and id = 'cancel_vip';
   end if;
 end $$;

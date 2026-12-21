@@ -57,10 +57,11 @@ supabase/dev_open_access.sql   testing without login (turn off later)
    supabase link --project-ref YOUR-REF
    cp .env.example .env   # set SETUP_TOKEN (any password you pick) and ANTHROPIC_API_KEY
    supabase secrets set --env-file .env
-   supabase functions deploy process-inbox
-   supabase functions deploy take-action
-   supabase functions deploy store-admin
+   supabase functions deploy process-inbox --no-verify-jwt
+   supabase functions deploy take-action --no-verify-jwt
+   supabase functions deploy store-admin --no-verify-jwt
    ```
+   (`--no-verify-jwt` is needed because the new publishable keys are not JWTs. The functions check your setup password or login themselves.)
 5. **Worker schedule:** edit and run `supabase/cron.sql`. It checks every active store each minute.
 6. **Connect the store:** open the dashboard → **Stores & Keys** → enter the setup password → **Set up** next to Email, Shopify and AI. Each one saves and tests right away.
 7. **Auth emails (when login is on):** Authentication → URL Configuration → set Site URL to your dashboard URL.

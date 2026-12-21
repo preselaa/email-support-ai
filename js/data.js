@@ -7,9 +7,15 @@ window.SUPPORT_DATA = (() => {
     { id: 'cancel_vip', action: 'Cancel VIP membership in Reign',  name: 'Cancel VIP', icon: 'crown', color: '#a855f7', mode: 'draft',
       rule: 'Cancel immediately in Reign. No retention offers. Confirm the cancel and say no more charges will happen. Never stall: a slow cancel becomes a chargeback.',
       example: 'Hi {first_name},\n\nYour VIP membership has been cancelled. You won\'t be charged again.\n\nIf you have any other questions, just reply here.\n\nPresela Support' },
-    { id: 'unknown_charge', action: 'Cancel VIP + refund last charge',  name: 'What is this charge', icon: 'credit-card', color: '#f59e0b', mode: 'draft',
-      rule: 'Explain the charge (order or VIP membership), show the date and amount, offer to cancel VIP on the spot. Refund the last VIP charge if under the auto-refund limit.',
-      example: 'Hi {first_name},\n\nThat charge of {amount} on {date} is for {description}. If you don\'t want the VIP membership, I\'ve cancelled it for you and refunded the last charge.\n\nPresela Support' },
+    { id: 'unknown_charge', action: null,  name: 'What is this charge', icon: 'credit-card', color: '#f59e0b', mode: 'draft',
+      rule: 'They only asked what a charge is. Explain it (membership, amount, date). Do not cancel or refund. Offer to cancel if they want.',
+      example: 'Hi {first_name},\n\nThank you for reaching out. I understand why an unexpected charge would be concerning.\n\nI\'ve reviewed your account and the {amount} charge on {date} is for your VIP membership, which was joined with your original order.\n\nIf you\'d rather not continue, just tell me and I\'ll cancel it right away so there are no further charges.\n\nPresela Support' },
+    { id: 'never_signed_up', action: null,  name: '"I never signed up"', icon: 'user-x', color: '#f59e0b', mode: 'draft',
+      rule: 'Calm and factual. State only what the records verify. Never claim an email or sign-up the data does not show. Offer to cancel. Escalate if the records do not show a clear sign-up.',
+      example: 'Hi {first_name},\n\nThank you for reaching out, and I understand your concern. I\'ve reviewed your account to clarify what happened.\n\nThe VIP membership was added to your order on {date}.\n\nIf you don\'t want to remain a member, I can cancel it right now so there are no further charges.\n\nPresela Support' },
+    { id: 'multi_refund', action: 'Cancel VIP + refund last charge',  name: 'Refund my previous charges', icon: 'banknote', color: '#06b6d4', mode: 'draft',
+      rule: 'Cancel, then refund only the most recent charge as goodwill. If they push again, escalate with a suggested larger or partial refund.',
+      example: 'Hi {first_name},\n\nYour membership is now cancelled, so there will be no further charges. The earlier billing cycles have passed, but as a gesture of goodwill I\'m refunding your most recent payment of {amount}.\n\nPresela Support' },
     { id: 'refund', action: 'Refund order in Shopify',  name: 'Refund / return', icon: 'rotate-ccw', color: '#06b6d4', mode: 'draft',
       rule: '30-day money back guarantee. Auto-approve under the refund limit. Ask for a photo only if damaged. Over the limit goes to a human.',
       example: 'Hi {first_name},\n\nNo problem at all. I\'ve processed a refund of {amount} to your original payment method. It should show in 5–10 business days.\n\nPresela Support' },
@@ -19,7 +25,7 @@ window.SUPPORT_DATA = (() => {
     { id: 'product_q', action: null,  name: 'Product question', icon: 'help-circle', color: '#22c55e', mode: 'draft',
       rule: 'Answer from the product page and FAQ only. Never make up specs.',
       example: 'Hi {first_name},\n\nGreat question! {answer}\n\nPresela Support' },
-    { id: 'chargeback', action: 'Full refund to stop dispute',  name: 'Chargeback threat', icon: 'shield-alert', color: '#ef4444', mode: 'human',
+    { id: 'chargeback', action: 'Full refund to stop dispute',  name: 'Chargeback / bank / fraud threat', icon: 'shield-alert', color: '#ef4444', mode: 'human',
       rule: 'Always escalate to a human. Send phone alert. Offer an immediate refund to prevent the dispute.',
       example: 'Hi {first_name},\n\nI\'m sorry for the trouble. I\'ve issued a full refund of {amount} right now so you don\'t need to contact your bank. You\'ll see it in 5–10 business days.\n\nPresela Support' },
     { id: 'address', action: 'Update shipping address in Shopify',  name: 'Change address', icon: 'map-pin', color: '#3b82f6', mode: 'draft',
@@ -33,6 +39,8 @@ window.SUPPORT_DATA = (() => {
   const SUBJECTS = {
     tracking: ['Where is my order?', 'Order not here yet', 'Tracking not updating', 'When will it arrive??', 'Still waiting on my package'],
     cancel_vip: ['Cancel my membership', 'Please cancel VIP', 'Stop charging me', 'Unsubscribe from VIP', 'How do I cancel?'],
+    never_signed_up: ['I never signed up for this', 'I didn\'t agree to a membership', 'Nobody told me about this'],
+    multi_refund: ['Refund my last 3 charges', 'I want all my money back', 'Refund every payment'],
     unknown_charge: ['What is this $39.99 charge?', 'I didn\'t authorize this', 'Charge on my card', 'Why was I charged again'],
     refund: ['I want a refund', 'Return request', 'Not what I expected', 'Can I return this?'],
     damaged: ['Item arrived broken', 'Wrong item received', 'Damaged in shipping', 'Missing a piece'],
@@ -43,6 +51,8 @@ window.SUPPORT_DATA = (() => {
   const BODIES = {
     tracking: 'Hi, I ordered over a week ago and still haven\'t gotten anything. Can you tell me where it is?',
     cancel_vip: 'I don\'t want this membership. Please cancel it and don\'t charge me again.',
+    never_signed_up: 'I only bought one thing. I never agreed to any membership and I want to know why I was charged.',
+    multi_refund: 'You have charged me three months in a row. I want all of it refunded.',
     unknown_charge: 'I see a charge on my card from Presela that I don\'t recognize. What is this for?',
     refund: 'Hi, the product isn\'t really what I expected. Can I get my money back?',
     damaged: 'My order showed up today and it\'s broken. Very disappointed.',
@@ -53,7 +63,7 @@ window.SUPPORT_DATA = (() => {
 
   const rand = (a) => a[Math.floor(Math.random() * a.length)];
   const COLORS = ['#3b82f6', '#a855f7', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899', '#8b5cf6'];
-  const weights = { tracking: 38, cancel_vip: 16, unknown_charge: 10, refund: 9, damaged: 6, product_q: 12, chargeback: 3, address: 6 };
+  const weights = { tracking: 38, cancel_vip: 16, unknown_charge: 8, never_signed_up: 4, multi_refund: 3, refund: 9, damaged: 6, product_q: 12, chargeback: 3, address: 6 };
   function pickCat() {
     const total = Object.values(weights).reduce((a, b) => a + b, 0);
     let r = Math.random() * total;

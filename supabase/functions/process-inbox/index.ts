@@ -1,5 +1,6 @@
 // Runs every minute (pg_cron) for EVERY active store, or for one store: body {"store_id": "..."}.
 // Reads new emails → saves thread → AI drafts → only sends if a type is set to Auto and has no action.
+import { allowed } from '../_shared/guard.ts';
 import { db, json, cors, event } from '../_shared/db.ts';
 import { loadCreds } from '../_shared/creds.ts';
 import { AtomicMail } from '../_shared/mail.ts';
@@ -75,6 +76,7 @@ async function runStore(storeId: string) {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (!(await allowed(req))) return json({ error: 'Not allowed. Enter your setup password (or sign in).' }, 401);
   try {
     const body = await req.json().catch(() => ({}));
     let q = db.from('stores').select('id,name').eq('active', true);
