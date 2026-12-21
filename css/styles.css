@@ -330,3 +330,5 @@ textarea:focus, input:focus, select:focus { border-color: var(--blue); }
 .btn:not(.ghost):not(.red):not(.green):not(.amber):not(.danger) { background: linear-gradient(180deg, #4f8ff7, #3b82f6); }
 .btn:active { transform: translateY(0) scale(.98); }
 @media (max-width: 820px) { .ts-item { border: 0; } .tmsg-time { margin-left: 0; width: 100%; } }
+.new-pill { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 150; display: flex; align-items: center; gap: 8px; background: linear-gradient(180deg, #4f8ff7, #3b82f6); color: #fff; border: 0; border-radius: 99px; padding: 10px 18px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; box-shadow: 0 10px 30px rgba(59,130,246,.45); animation: slideIn .3s ease; }
+.new-pill svg { width: 15px; height: 15px; }

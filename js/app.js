@@ -30,7 +30,7 @@
     document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === view));
     document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
     $('#viewTitle').textContent = TITLES[view][0]; $('#viewSub').textContent = TITLES[view][1];
-    $('#sidebar').classList.remove('open');
+    $('#sidebar').classList.remove('open'); newSince = 0; $('#newPill')?.remove();
     render(view);
   }
   document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => go(n.dataset.view)));
@@ -158,12 +158,21 @@
       refreshLive(true);
     }, 3800);
   }
+  let newSince = 0;
+  function showNewPill(view) {
+    let pill = $('#newPill');
+    if (!pill) { pill = document.createElement('button'); pill.id = 'newPill'; pill.className = 'new-pill'; document.body.appendChild(pill); }
+    pill.innerHTML = `<i data-lucide="arrow-up"></i>${newSince} new email${newSince === 1 ? '' : 's'} · tap to load`;
+    pill.onclick = () => { newSince = 0; pill.remove(); render(document.querySelector('.view.active').id.replace('view-', '')); };
+    icons();
+  }
   function refreshLive(full) {
     updateBadges();
     const active = document.querySelector('.view.active').id.replace('view-', '');
     if (active === 'live') renderFeed('#liveFeed');
     if (active === 'dashboard') { renderFeed('#miniFeed', 7); if (full) $('#kpis').innerHTML = kpiHTML(stats()); icons(); }
-    if (full && ['inbox', 'approvals', 'escalations'].includes(active)) render(active);
+    // Don't move the list under you: show a "new emails" button instead of re-rendering
+    if (full && ['inbox', 'approvals', 'escalations', 'customers'].includes(active)) { newSince++; showNewPill(active); }
   }
   // seed feed from history
   D.tickets.slice(0, 25).reverse().forEach(t => {
@@ -173,7 +182,7 @@
     if (t.status === 'pending') pushFeed('draft', 'Draft ready for approval', t.customer.name, t);
   });
   feed.forEach((f, i) => f.time = Date.now() - i * 70000);
-  const simTimer = setInterval(() => { if (!B.live && Math.random() < .8) simulateEmail(); }, 9000);
+  const simTimer = setInterval(() => { if (!B.live && Math.random() < .8) simulateEmail(); }, 25000);
   setInterval(() => { const a = document.querySelector('.view.active').id; if (a === 'view-live') renderFeed('#liveFeed'); }, 15000);
 
   // ---------- Inbox ----------
@@ -334,7 +343,9 @@
       const ob = card.querySelector('[data-open]'); if (ob) ob.onclick = () => { selectedTicket = t.id; go('inbox'); }; });
     icons();
   }
-  $('#approveAll').onclick = () => { const p = D.tickets.filter(t => t.status === 'pending'); p.forEach(t => { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, '', t); }); toast(`${p.length} emails sent`, '', 'send'); updateBadges(); render('approvals'); };
+  $('#approveAll').onclick = async () => { const n = D.tickets.filter(t => t.status === 'pending').length; if (!n) return toast('Nothing to approve');
+    if (!(await modal({ title: `Send all ${n} drafts?`, body: 'Every draft goes out as written. Actions like refunds or cancels are NOT run.', icon: 'check-check', tone: 'green', confirm: `Send ${n} emails` }))) return;
+    const p = D.tickets.filter(t => t.status === 'pending'); p.forEach(t => { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, '', t); }); toast(`${p.length} emails sent`, '', 'send'); updateBadges(); render('approvals'); };
 
   // ---------- Customers ----------
   const custF = { q: '', page: 1, size: 10, open: null };
