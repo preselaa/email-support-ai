@@ -2,7 +2,7 @@
 
 AI customer service for Presela. The goal is zero support reps: the AI reads every email to support@presela.com, looks up the order, follows your playbook, and replies. Only real problems come to you.
 
-**Current state:** the dashboard is built and runs on demo data. The next phase connects Atomic Mail, the AI model, Shopify, ParcelPanel and Reign.
+**Current state:** dashboard + full Supabase backend built. Runs on demo data until you add keys.
 
 ## Run it
 
@@ -27,20 +27,56 @@ Open `index.html` in a browser, or turn on GitHub Pages (Settings → Pages → 
 ## Structure
 
 ```
-index.html        app shell
-css/styles.css    styling
-js/data.js        demo data + playbook defaults (replace with Supabase)
-js/app.js         views, live feed, charts, actions
+index.html                     app shell (+ hidden login screen)
+css/styles.css                 styling
+js/config.js                   Supabase URL + anon key, REQUIRE_AUTH switch
+js/data.js                     demo data (used when config.js is empty)
+js/backend.js                  Supabase data, realtime live feed, actions
+js/auth.js                     login / sign up / forgot + reset password
+supabase/migrations/001_init.sql   all tables, stats views, security, realtime
+supabase/functions/process-inbox   worker: reads email → saves thread → AI draft
+supabase/functions/take-action     runs only when you click Send / Skip / Take action
+supabase/cron.sql              runs the worker every minute
+supabase/dev_open_access.sql   testing without login (turn off later)
 ```
 
-## Phase 1: connect it (next)
+## Safety rules built in
 
-1. **Atomic Mail**: connect support@presela.com through the hosted MCP server (`https://mcp.atomicmail.ai/mcp`) or JMAP with an inbox API key.
-2. **Worker**: every minute, fetch new emails → AI categorizes → Shopify + ParcelPanel lookup → reply or draft → write an event row.
-3. **Supabase**: tables `emails`, `customers`, `tickets`, `events`, `replies`, `playbook_examples`. Realtime on `events` powers the live feed.
-4. **Playbook**: load your first 100 real emails + replies into `playbook_examples`.
+- Every email type starts on **Draft**. Nothing sends unless you switch a type to Auto.
+- Refunds, VIP cancels, replacements, address changes **never run on their own**. Only `take-action` runs them, and only when you click.
+- Even on Auto, the AI won't send if confidence is under 80%, the customer is angry, or the type has an action.
+- **Pause AI** stops all drafting and sending. Emails still get saved so nothing is lost.
 
-Secrets go in `.env` (never commit): `ATOMIC_MAIL_API_KEY`, `ANTHROPIC_API_KEY`, `SHOPIFY_ADMIN_TOKEN`, `PARCELPANEL_API_KEY`, `REIGN_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`.
+## Set up Supabase (one time)
+
+1. **Database:** SQL Editor → paste `supabase/migrations/001_init.sql` → Run.
+2. **Test without login:** also run `supabase/dev_open_access.sql`. (Run `dev_close_access.sql` before real volume.)
+3. **Dashboard:** put your Project URL and anon key in `js/config.js`. The dashboard switches from demo to live data.
+4. **Functions:** install the Supabase CLI, then
+   ```
+   supabase link --project-ref YOUR-REF
+   cp .env.example .env   # fill in keys
+   supabase secrets set --env-file .env
+   supabase functions deploy process-inbox
+   supabase functions deploy take-action
+   ```
+5. **Worker schedule:** edit and run `supabase/cron.sql`.
+6. **Auth emails:** Authentication → URL Configuration → set Site URL to your dashboard URL so reset links work.
+
+## Turn login on later
+
+Run `supabase/dev_close_access.sql`, then set `REQUIRE_AUTH: true` in `js/config.js`. Visit `yoursite/#login` anytime to test the login screen.
+
+## Money saved (real math, no AI)
+
+`support_stats` view: replies sent in 30 days × minutes per email ÷ 60 = hours saved. Hours × rep hourly rate − AI cost = money saved. Change the rate and minutes in Settings.
+
+## Still needed from you
+
+- Atomic Mail JMAP session URL + inbox API key for support@presela.com
+- Anthropic API key
+- Shopify custom app token (read_orders, write_orders, read_customers)
+- Reign API docs/key (until then, VIP cancels show as "do it in Reign")
 
 ## Phase 2: zero-rep features
 

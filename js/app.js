@@ -6,7 +6,8 @@
   };
   const savedCats = store.get('categories_v2', null);
   if (savedCats) savedCats.forEach(s => { const c = D.CATEGORIES.find(x => x.id === s.id); if (c) Object.assign(c, s); else D.CATEGORIES.push(s); });
-  const settings = Object.assign({ repSalary: 2800, minutesPerEmail: 4, escalatePhone: '', signature: 'Presela Support', tone: 'Friendly & short', businessHoursOnly: false, autoTagVIP: true }, store.get('settings', {}));
+  const B = window.Backend || {};
+  const settings = Object.assign({ repHourly: 17, repSalary: 2800, minutesPerEmail: 4, escalatePhone: '', signature: 'Presela Support', tone: 'Friendly & short', businessHoursOnly: false, autoTagVIP: true }, store.get('settings', {}));
 
   let paused = false, feedFilter = 'all', inboxFilter = 'all', selectedTicket = null, selectedCustomer = null, search = '';
   const feed = [];
@@ -41,7 +42,8 @@
     $('#pauseBtn').innerHTML = paused ? '<i data-lucide="play"></i><span>Resume AI</span>' : '<i data-lucide="pause"></i><span>Pause AI</span>';
     document.querySelector('.ai-status').classList.toggle('paused', paused);
     document.querySelector('.ai-status b').textContent = paused ? 'AI Agent Paused' : 'AI Agent Online';
-    toast(paused ? 'AI paused. Emails will queue as drafts.' : 'AI resumed.', paused ? 'red' : '', paused ? 'pause' : 'play'); icons();
+    if (B.live) B.setPaused(paused);
+    toast(paused ? 'AI paused. New emails just wait for you.' : 'AI resumed.', paused ? 'red' : '', paused ? 'pause' : 'play'); icons();
   };
 
   function toast(msg, cls = '', icon = 'check-circle') {
@@ -95,11 +97,13 @@
     const pc = {}; D.tickets.forEach(t => pc[t.product] = (pc[t.product] || 0) + 1);
     const top = Object.entries(pc).sort((a, b) => b[1] - a[1]).slice(0, 6); const max = top[0]?.[1] || 1;
     $('#productBars').innerHTML = top.map(([p, n]) => `<div class="pbar"><div class="pbar-top"><span>${esc(p)}</span><b>${n}</b></div><div class="pbar-track"><div class="pbar-fill" style="width:${n / max * 100}%"></div></div></div>`).join('');
-    const monthEmails = totA * 2.1, hours = monthEmails * settings.minutesPerEmail / 60;
-    $('#savings').innerHTML = `<div class="saving-big">$${settings.repSalary.toLocaleString()}/mo</div><p class="muted">Saved by not hiring a rep</p>
-      <div style="margin-top:12px"><div class="saving-row"><span>Emails handled (30d est.)</span><b>${Math.round(monthEmails)}</b></div>
-      <div class="saving-row"><span>Hours of work saved</span><b>${Math.round(hours)}h</b></div>
-      <div class="saving-row"><span>AI cost (est.)</span><b>$${(monthEmails * 0.01).toFixed(0)}</b></div></div>`;
+    const S = B.live && B.stats ? { replies: B.stats.replies_30d, hours: +B.stats.hours_saved_30d, cost: +B.stats.ai_cost_30d, saved: +B.stats.money_saved_30d }
+      : (() => { const replies = D.tickets.filter(t => t.status === 'resolved' && Date.now() - t.time < 30 * 86400000).length; const hours = replies * settings.minutesPerEmail / 60; const cost = replies * 0.01; return { replies, hours, cost, saved: hours * settings.repHourly - cost }; })();
+    $('#savings').innerHTML = `<div class="saving-big">$${Math.round(S.saved).toLocaleString()}</div><p class="muted">Saved in the last 30 days${B.live ? '' : ' (demo)'}</p>
+      <div style="margin-top:12px"><div class="saving-row"><span>Replies sent (30d)</span><b>${S.replies}</b></div>
+      <div class="saving-row"><span>Hours of work saved</span><b>${S.hours.toFixed(1)}h</b></div>
+      <div class="saving-row"><span>Rep rate used</span><b>$${settings.repHourly}/h × ${settings.minutesPerEmail} min/email</b></div>
+      <div class="saving-row"><span>AI cost</span><b>$${S.cost.toFixed(2)}</b></div></div>`;
     renderFeed('#miniFeed', 7);
   }
 
@@ -120,10 +124,13 @@
     const t = D.makeTicket(0); t.status = 'open'; D.tickets.unshift(t);
     const c = catOf(t.category);
     pushFeed('received', `Email received from ${t.customer.name}`, `"${t.subject}"`, t); refreshLive();
-    setTimeout(() => { pushFeed('ai', `Categorized: ${c.name}`, `Confidence ${(t.confidence * 100).toFixed(0)}% · sentiment ${t.sentiment}`, t); refreshLive(); }, 1200);
-    setTimeout(() => { pushFeed('lookup', `Found order #${t.order}`, `${t.product} · $${t.amount} · in transit, ETA Dec 24`, t); refreshLive(); }, 2400);
+    if (paused) { pushFeed('draft', 'Queued. AI is paused', `${t.customer.name} · waiting for you`, t); refreshLive(true); return; }
+    const stillOn = (fn) => () => { if (!paused) fn(); };
+    setTimeout(stillOn(() => { pushFeed('ai', `Categorized: ${c.name}`, `Confidence ${(t.confidence * 100).toFixed(0)}% · sentiment ${t.sentiment}`, t); refreshLive(); }), 1200);
+    setTimeout(stillOn(() => { pushFeed('lookup', `Found order #${t.order}`, `${t.product} · $${t.amount} · in transit, ETA Dec 24`, t); refreshLive(); }), 2400);
     setTimeout(() => {
-      if (paused || c.mode === 'draft' || c.action) { t.status = 'pending'; pushFeed('draft', `Draft ready for approval`, `${t.customer.name} · ${c.name}`, t); }
+      if (paused) { pushFeed('draft', 'Stopped. AI is paused', t.customer.name, t); refreshLive(true); return; }
+      if (c.mode === 'draft' || c.action) { t.status = 'pending'; pushFeed('draft', `Draft ready for approval`, `${t.customer.name} · ${c.name}`, t); }
       else if (c.mode === 'human' || t.sentiment === 'angry') { t.status = 'escalated'; pushFeed('escalated', `Escalated to you: ${c.name}`, `${t.customer.name} · "${t.subject}"`, t); toast(`Escalated: ${t.customer.name}`, 'red', 'siren'); }
       else { t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() }); pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t); toast(`Email sent to ${t.customer.name}`, '', 'send'); }
       refreshLive(true);
@@ -144,11 +151,17 @@
     if (t.status === 'pending') pushFeed('draft', 'Draft ready for approval', t.customer.name, t);
   });
   feed.forEach((f, i) => f.time = Date.now() - i * 70000);
-  setInterval(() => { if (Math.random() < .8) simulateEmail(); }, 9000);
+  const simTimer = setInterval(() => { if (!B.live && Math.random() < .8) simulateEmail(); }, 9000);
   setInterval(() => { const a = document.querySelector('.view.active').id; if (a === 'view-live') renderFeed('#liveFeed'); }, 15000);
 
   // ---------- Inbox ----------
-  const inboxF = { q: '', date: 'all', from: '', to: '', status: 'all', cat: 'all' };
+  const inboxF = { q: '', date: 'all', from: '', to: '', status: 'all', cat: 'all', page: 1, size: 10 };
+  function pager(el, total, st, rerender) {
+    const pages = Math.max(1, Math.ceil(total / st.size)); if (st.page > pages) st.page = pages;
+    el.innerHTML = total <= st.size ? '' : `<button class="btn ghost sm" data-p="-1" ${st.page <= 1 ? 'disabled' : ''}><i data-lucide="chevron-left"></i>Prev</button><span>Page ${st.page} of ${pages}</span><button class="btn ghost sm" data-p="1" ${st.page >= pages ? 'disabled' : ''}>Next<i data-lucide="chevron-right"></i></button>`;
+    el.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { st.page += +b.dataset.p; rerender(); el.closest('.list-card').scrollTop = 0; window.scrollTo({ top: 0 }); });
+  }
+  const sizeSelect = (id) => `<select id="${id}" title="Per page"><option value="10">10 / page</option><option value="50">50 / page</option><option value="100">100 / page</option></select>`;
   function copy(text, label) {
     (navigator.clipboard?.writeText(text) || Promise.reject()).then(() => toast(`Copied ${label}: ${text}`, '', 'copy'))
       .catch(() => { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast(`Copied ${label}: ${text}`, '', 'copy'); });
@@ -174,6 +187,7 @@
           <select id="fDate"><option value="all">All dates</option><option value="today">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="custom">Pick dates…</option></select>
           <select id="fStatus"><option value="all">All status</option><option value="pending">Needs you</option><option value="escalated">Escalated</option><option value="resolved">Done</option></select>
           <select id="fCat"><option value="all">All types</option>${D.CATEGORIES.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+          ${sizeSelect('fSize')}
         </div>
         <div class="filter-row" id="customDates" style="display:none"><input type="date" id="fFrom"><input type="date" id="fTo"></div>
         <div class="muted" id="inboxCount"></div>`;
@@ -183,12 +197,15 @@
       $('#fCat').onchange = e => { inboxF.cat = e.target.value; renderInbox(); };
       $('#fFrom').onchange = e => { inboxF.from = e.target.value; renderInbox(); };
       $('#fTo').onchange = e => { inboxF.to = e.target.value; renderInbox(); };
+      $('#fSize').onchange = e => { inboxF.size = +e.target.value; renderInbox(); };
+      bar.querySelectorAll('input,select').forEach(i => i.addEventListener(i.tagName === 'INPUT' && i.type !== 'date' ? 'input' : 'change', () => { inboxF.page = 1; }, true));
     }
     const q = inboxF.q || search;
     const list = D.tickets.filter(t => (inboxF.status === 'all' || t.status === inboxF.status) && (inboxF.cat === 'all' || t.category === inboxF.cat) && inDate(t) &&
       (!q || (t.customer.name + t.subject + t.order + t.customer.email + t.product + t.thread.map(m => m.text).join(' ')).toLowerCase().includes(q)));
     $('#inboxCount').textContent = `${list.length} email${list.length === 1 ? '' : 's'}`;
-    $('#ticketList').innerHTML = list.map(t => { const c = catOf(t.category); return `<li class="ticket ${selectedTicket === t.id ? 'active' : ''}" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${fmtDate(t.time)}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}</div></li>`; }).join('') || '<li class="muted" style="padding:12px">No emails match.</li>';
+    pager($('#inboxPager'), list.length, inboxF, renderInbox);
+    $('#ticketList').innerHTML = list.slice((inboxF.page - 1) * inboxF.size, inboxF.page * inboxF.size).map(t => { const c = catOf(t.category); return `<li class="ticket ${selectedTicket === t.id ? 'active' : ''}" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${fmtDate(t.time)}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}</div></li>`; }).join('') || '<li class="muted" style="padding:12px">No emails match.</li>';
     document.querySelectorAll('#ticketList .ticket').forEach(el => el.onclick = () => { selectedTicket = el.dataset.id; renderInbox(); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' }); });
     const t = D.tickets.find(x => x.id === selectedTicket);
     $('#ticketDetail').innerHTML = t ? ticketDetail(t) : '<div class="empty"><i data-lucide="mail-open"></i><p>Tap an email to see the whole thread</p></div>';
@@ -220,9 +237,15 @@
       if (b.dataset.act === 'action') {
         const c = catOf(t.category);
         if (!confirm(`${c.action}${/refund/i.test(c.action) ? ' ($' + t.amount + ')' : ''} for ${t.customer.name}, order #${t.order}?`)) return;
+        if (B.live) { B.act(t.id, 'run_suggested').then(r => { if (r?.status === 'manual') toast(r.detail, 'red', 'hand'); return B.refreshTicket(t.id, D); }).then(() => { toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); }).catch(err => toast(err.message, 'red', 'alert-triangle')); return; }
         t.actionDone = true; pushFeed('lookup', `Action taken: ${c.action}`, `${t.customer.name} · #${t.order}`, t); toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); return;
       }
       const ta = r.querySelector('.reply-edit'); if (ta) t.reply = ta.value;
+      if (B.live) {
+        const type = b.dataset.act === 'reject' ? 'skip' : 'send_reply';
+        B.act(t.id, type, { body: t.reply, teach: b.dataset.act === 'teach' }).then(() => B.refreshTicket(t.id, D)).then(() => { toast(type === 'skip' ? 'Skipped' : `Email sent to ${t.customer.name}`, '', 'send'); updateBadges(); rerender(); }).catch(err => toast(err.message, 'red', 'alert-triangle'));
+        return;
+      }
       if (b.dataset.act === 'reject') { t.status = 'resolved'; toast('Skipped, no email sent', 'red', 'x'); }
       else {
         t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() });
@@ -246,6 +269,8 @@
     document.querySelectorAll(sel + ' .approval').forEach(card => { const t = D.tickets.find(x => x.id === card.dataset.id);
       card.querySelector('.approval-head').style.cursor = 'pointer'; card.querySelector('.approval-head').onclick = () => { selectedTicket = t.id; go('inbox'); };
       card.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { t.reply = card.querySelector('.reply-edit').value;
+        if (B.live) { const type = b.dataset.act === 'reject' ? 'skip' : 'send_reply'; b.disabled = true;
+          return B.act(t.id, type, { body: t.reply, teach: b.dataset.act === 'teach' }).then(() => B.refreshTicket(t.id, D)).then(() => { toast(type === 'skip' ? 'Skipped' : `Email sent to ${t.customer.name}`, '', 'send'); updateBadges(); cardList(sel, status, emptyMsg); }).catch(err => { b.disabled = false; toast(err.message, 'red', 'alert-triangle'); }); }
         if (b.dataset.act === 'reject') { t.status = 'escalated'; toast('Moved to escalations', 'red', 'x'); }
         else { t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() }); pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
           if (b.dataset.act === 'teach') { catOf(t.category).example = t.reply; saveCats(); toast('Sent & AI learned from your edit', '', 'graduation-cap'); } else toast(`Email sent to ${t.customer.name}`, '', 'send'); }
@@ -256,15 +281,44 @@
   $('#approveAll').onclick = () => { const p = D.tickets.filter(t => t.status === 'pending'); p.forEach(t => { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, '', t); }); toast(`${p.length} emails sent`, '', 'send'); updateBadges(); render('approvals'); };
 
   // ---------- Customers ----------
+  const custF = { q: '', page: 1, size: 10, open: null };
   function renderCustomers() {
-    const map = {}; D.tickets.forEach(t => { (map[t.customer.email] ||= { ...t.customer, tickets: [] }).tickets.push(t); });
-    const list = Object.values(map).filter(c => !search || (c.name + c.email).toLowerCase().includes(search));
-    $('#customerList').innerHTML = list.map(c => `<li class="ticket ${selectedCustomer === c.email ? 'active' : ''}" data-e="${c.email}"><div class="row gap"><div class="avatar" style="background:${c.color}">${initials(c.name)}</div><div style="flex:1;min-width:0"><div class="ticket-name">${esc(c.name)}</div><div class="muted">${esc(c.email)}</div></div><span class="tag">${c.tickets.length} emails</span></div></li>`).join('');
-    document.querySelectorAll('#customerList .ticket').forEach(el => el.onclick = () => { selectedCustomer = el.dataset.e; renderCustomers(); });
-    const c = map[selectedCustomer];
-    $('#customerDetail').innerHTML = c ? `<div class="row gap" style="margin-bottom:16px"><div class="avatar" style="background:${c.color};width:56px;height:56px;font-size:18px">${initials(c.name)}</div><div><h3>${esc(c.name)}</h3><p class="muted">${esc(c.email)}</p></div></div>
-      <div class="context-box"><div class="ctx"><div class="ctx-l"><i data-lucide="mail"></i>Emails</div><div class="ctx-v">${c.tickets.length}</div></div><div class="ctx"><div class="ctx-l"><i data-lucide="shopping-bag"></i>Orders</div><div class="ctx-v">${new Set(c.tickets.map(t => t.order)).size}</div></div><div class="ctx"><div class="ctx-l"><i data-lucide="dollar-sign"></i>Lifetime value</div><div class="ctx-v">$${c.tickets.reduce((a, t) => a + +t.amount, 0).toFixed(2)}</div></div></div>
-      <h3 style="margin:8px 0 10px">Timeline</h3>${c.tickets.map(t => `<div class="msg"><div class="msg-head"><b>${esc(t.subject)}</b><span>${ago(t.time)}</span>${statusTag(t.status)}</div><p class="muted">${esc(t.body)}</p></div>`).join('')}` : '<div class="empty"><i data-lucide="user"></i><p>Select a customer</p></div>';
+    const bar = $('#customerFilters');
+    if (!bar.dataset.built) {
+      bar.dataset.built = 1;
+      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="custQ" placeholder="Look up name, email or order #"></div>
+        <div class="filter-row"><select id="custSort"><option value="recent">Most recent</option><option value="most">Most emails</option><option value="name">Name A–Z</option></select>${sizeSelect('custSize')}</div><div class="muted" id="custCount"></div>`;
+      $('#custQ').oninput = e => { custF.q = e.target.value.toLowerCase(); custF.page = 1; renderCustomers(); };
+      $('#custSort').onchange = () => { custF.page = 1; renderCustomers(); };
+      $('#custSize').onchange = e => { custF.size = +e.target.value; custF.page = 1; renderCustomers(); };
+    }
+    const map = {};
+    D.tickets.forEach(t => { const c = (map[t.customer.email] ||= { ...t.customer, tickets: [] }); c.tickets.push(t); });
+    Object.values(map).forEach(c => { c.tickets.sort((a, b) => b.time - a.time); c.last = c.tickets[0].time; c.msgCount = c.tickets.reduce((a, t) => a + t.thread.length, 0); });
+    const q = custF.q || search, sort = $('#custSort').value;
+    const list = Object.values(map).filter(c => !q || (c.name + c.email + c.tickets.map(t => t.order + t.subject).join(' ')).toLowerCase().includes(q))
+      .sort((a, b) => sort === 'most' ? b.tickets.length - a.tickets.length : sort === 'name' ? a.name.localeCompare(b.name) : b.last - a.last);
+    $('#custCount').textContent = `${list.length} customer${list.length === 1 ? '' : 's'}`;
+    pager($('#customerPager'), list.length, custF, renderCustomers);
+    $('#customerList').innerHTML = list.slice((custF.page - 1) * custF.size, custF.page * custF.size).map(c => `<li class="ticket ${selectedCustomer === c.email ? 'active' : ''}" data-e="${esc(c.email)}"><div class="row gap"><div class="avatar" style="background:${c.color}">${initials(c.name)}</div><div style="flex:1;min-width:0"><div class="ticket-top"><span class="ticket-name">${esc(c.name)}</span><span class="feed-time">${fmtDate(c.last)}</span></div><div class="ticket-subj muted">${esc(c.tickets[0].subject)}</div></div></div><div class="ticket-tags"><span class="tag blue"><i data-lucide="mail"></i>${c.msgCount} emails</span><span class="tag"><i data-lucide="messages-square"></i>${c.tickets.length} thread${c.tickets.length === 1 ? '' : 's'}</span>${c.tickets.some(t => t.status === 'pending' || t.status === 'escalated') ? '<span class="tag amber">Needs you</span>' : ''}</div></li>`).join('') || '<li class="muted" style="padding:12px">No customers match.</li>';
+    document.querySelectorAll('#customerList .ticket').forEach(el => el.onclick = () => { selectedCustomer = el.dataset.e; custF.open = null; renderCustomers(); if (innerWidth < 820) $('#customerDetail').scrollIntoView({ behavior: 'smooth' }); });
+    const c = map[selectedCustomer], det = $('#customerDetail');
+    if (!c) { det.innerHTML = '<div class="empty"><i data-lucide="user"></i><p>Select a customer</p></div>'; return icons(); }
+    const open = c.tickets.find(t => t.id === custF.open);
+    if (open) {
+      det.innerHTML = `<button class="btn ghost sm" id="custBack" style="margin-bottom:12px"><i data-lucide="arrow-left"></i>All threads for ${esc(c.first || c.name)}</button>` + ticketDetail(open);
+      $('#custBack').onclick = () => { custF.open = null; renderCustomers(); };
+      bindTicketActions(open, '#customerDetail', renderCustomers);
+      return icons();
+    }
+    const copyBtn = (v, l) => `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>`;
+    const orders = [...new Set(c.tickets.map(t => t.order).filter(o => o && o !== '—'))];
+    det.innerHTML = `<div class="row gap" style="margin-bottom:14px"><div class="avatar" style="background:${c.color};width:56px;height:56px;font-size:18px">${initials(c.name)}</div><div><h3>${esc(c.name)}</h3><p class="muted">Customer since ${fmtDate(c.tickets[c.tickets.length - 1].time)}</p></div></div>
+      <div class="copy-row">${copyBtn(c.name, 'name')}${copyBtn(c.email, 'email')}${orders.map(o => copyBtn('#' + o, 'order')).join('')}</div>
+      <div class="context-box"><div class="ctx"><div class="ctx-l"><i data-lucide="mail"></i>Total emails</div><div class="ctx-v">${c.msgCount}</div></div><div class="ctx"><div class="ctx-l"><i data-lucide="messages-square"></i>Threads</div><div class="ctx-v">${c.tickets.length}</div></div><div class="ctx"><div class="ctx-l"><i data-lucide="shopping-bag"></i>Orders</div><div class="ctx-v">${orders.length}</div></div></div>
+      <h3 style="margin:8px 0 10px">Email threads</h3>
+      <ul class="ticket-list">${c.tickets.map(t => { const cat = catOf(t.category); const lastMsg = t.thread[t.thread.length - 1]; return `<li class="ticket thread-row" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.subject)}</span><span class="feed-time">${fmtDate(t.time)}</span></div><div class="ticket-subj muted">${lastMsg.from === 'us' ? 'You: ' : ''}${esc(lastMsg.text.replace(/\s+/g, ' '))}</div><div class="ticket-tags"><span class="tag" style="color:${cat.color}"><i data-lucide="${cat.icon}"></i>${cat.name}</span>${statusTag(t.status)}<span class="tag"><i data-lucide="mail"></i>${t.thread.length}</span>${t.order && t.order !== '—' ? `<span class="tag">#${t.order}</span>` : ''}</div></li>`; }).join('')}</ul>`;
+    det.querySelectorAll('.thread-row').forEach(el => el.onclick = () => { custF.open = el.dataset.id; renderCustomers(); det.scrollTop = 0; });
     icons();
   }
 
@@ -291,7 +345,7 @@
       <div><label>Rule</label><textarea rows="5" class="f-rule">${esc(c.rule)}</textarea></div>
       <div><label>Example reply</label><textarea rows="5" class="f-ex">${esc(c.example)}</textarea></div></div>`).join('');
     document.querySelectorAll('.rule').forEach(r => r.querySelectorAll('input,textarea').forEach(i => i.onchange = () => {
-      const c = catOf(r.dataset.id); c.name = r.querySelector('.f-name').value; c.rule = r.querySelector('.f-rule').value; c.example = r.querySelector('.f-ex').value; saveCats(); toast('Playbook saved', '', 'save');
+      const c = catOf(r.dataset.id); c.name = r.querySelector('.f-name').value; c.rule = r.querySelector('.f-rule').value; c.example = r.querySelector('.f-ex').value; saveCats(); if (B.live) B.savePlaybook(c); toast('Playbook saved', '', 'save');
     }));
     icons();
   }
@@ -301,7 +355,7 @@
   function renderAutomations() {
     $('#autoList').innerHTML = '<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Everything starts on <b>Draft</b>. Refunds, cancels, replacements and chargeback refunds <b>never run automatically</b>. You press Take action.</div></div>' + D.CATEGORIES.map(c => `<div class="auto-row"><div class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${c.mode === 'auto' ? 'AI sends the reply on its own' : c.mode === 'draft' ? 'AI drafts, you click send' : 'Always goes to you'}${c.action ? ' · <span style="color:var(--amber)">Action (' + esc(c.action) + ') always needs your click</span>' : ''}</p></div>
       <div class="seg" data-id="${c.id}">${['auto', 'draft', 'human'].map(m => `<button data-m="${m}" class="${c.mode === m ? 'active' : ''}">${{ auto: 'Auto-send', draft: 'Draft', human: 'Human' }[m]}</button>`).join('')}</div></div>`).join('');
-    document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => { const c = catOf(s.dataset.id); c.mode = b.dataset.m; saveCats(); renderAutomations(); toast(`${c.name} → ${b.textContent}`, '', 'workflow'); }));
+    document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => { const c = catOf(s.dataset.id); c.mode = b.dataset.m; saveCats(); if (B.live) B.savePlaybook(c); renderAutomations(); toast(`${c.name} → ${b.textContent}`, '', 'workflow'); }));
     icons();
   }
 
@@ -324,11 +378,11 @@
 
   // ---------- Settings ----------
   function renderSettings() {
-    const f = [['repSalary', 'Rep salary you\'re saving ($/mo)', 'Used for the money-saved card.', 'number'],
+    const f = [['repHourly', 'Rep hourly rate ($/h)', 'Money saved = hours saved × this rate − AI cost.', 'number'],
       ['minutesPerEmail', 'Minutes a human takes per email', 'Used for hours-saved.', 'number'], ['escalatePhone', 'Escalation phone number', 'Gets a text for chargebacks and angry customers.', 'text'],
       ['signature', 'Email signature', 'Added to every reply.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select']];
     $('#settingsForm').innerHTML = f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'select' ? `<select data-k="${k}">${['Friendly & short', 'Professional', 'Warm & detailed'].map(o => `<option ${settings[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(settings[k])}">`}</div>`).join('');
-    document.querySelectorAll('#settingsForm [data-k]').forEach(i => i.onchange = () => { settings[i.dataset.k] = i.type === 'number' ? +i.value : i.value; store.set('settings', settings); toast('Settings saved', '', 'save'); });
+    document.querySelectorAll('#settingsForm [data-k]').forEach(i => i.onchange = () => { settings[i.dataset.k] = i.type === 'number' ? +i.value : i.value; store.set('settings', settings); if (B.live) B.saveSettings(settings); toast('Settings saved', '', 'save'); });
   }
 
   function render(view) {
@@ -338,5 +392,20 @@
     updateBadges(); icons();
   }
 
+  window.App = { pushFeed, refreshLive, render, toast };
   render('dashboard');
+
+  // ---------- Live mode (Supabase) ----------
+  if (B.enabled) {
+    $('#aiStatusSub').textContent = 'Connecting to Supabase…';
+    B.loadAll(D).then(async () => {
+      const st = await B.getSettings();
+      if (st) { Object.assign(settings, { repHourly: +st.rep_hourly_rate, minutesPerEmail: +st.minutes_per_email, escalatePhone: st.escalate_phone || '', signature: st.signature, tone: st.tone }); if (st.paused !== paused) $('#pauseBtn').click(); }
+      feed.length = 0;
+      (B.events || []).slice().reverse().forEach(e => { pushFeed(e.type, e.title, e.sub || '', null); feed[0].time = new Date(e.created_at).getTime(); });
+      B.subscribe(async (e) => { pushFeed(e.type, e.title, e.sub || '', null); if (e.ticket_id) await B.refreshTicket(e.ticket_id, D); refreshLive(true); if (e.type === 'escalated') toast(e.title, 'red', 'siren'); });
+      $('#aiStatusSub').textContent = 'Live · connected to Supabase';
+      render(document.querySelector('.view.active').id.replace('view-', ''));
+    }).catch(err => { console.error(err); $('#aiStatusSub').textContent = 'Supabase error, showing demo'; toast('Supabase: ' + err.message, 'red', 'alert-triangle'); });
+  }
 })();

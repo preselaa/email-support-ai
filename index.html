@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="css/styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 </head>
 <body>
   <div class="app">
@@ -106,6 +107,7 @@
           <div class="card list-card">
             <div class="chip-group scroll" id="inboxFilters"></div>
             <ul class="ticket-list" id="ticketList"></ul>
+            <div class="pager" id="inboxPager"></div>
           </div>
           <div class="card detail-card" id="ticketDetail"><div class="empty"><i data-lucide="mail-open"></i><p>Select an email</p></div></div>
         </div>
@@ -123,7 +125,7 @@
 
       <section class="view" id="view-customers">
         <div class="split">
-          <div class="card list-card"><ul class="ticket-list" id="customerList"></ul></div>
+          <div class="card list-card"><div class="filters" id="customerFilters"></div><ul class="ticket-list" id="customerList"></ul><div class="pager" id="customerPager"></div></div>
           <div class="card detail-card" id="customerDetail"><div class="empty"><i data-lucide="user"></i><p>Select a customer</p></div></div>
         </div>
       </section>
@@ -162,7 +164,27 @@
 
   <div class="toasts" id="toasts"></div>
 
+  <!-- Auth (built, hidden until CONFIG.REQUIRE_AUTH = true, or open with #login) -->
+  <div class="auth-overlay" id="authOverlay" hidden>
+    <div class="auth-card">
+      <div class="brand" style="justify-content:center"><div class="brand-logo"><i data-lucide="bot"></i></div><div><div class="brand-name">Presela</div><div class="brand-sub">Support AI</div></div></div>
+      <h2 id="authTitle">Log in</h2>
+      <form id="authForm">
+        <input type="email" id="authEmail" placeholder="Email" required autocomplete="email" />
+        <input type="password" id="authPassword" placeholder="Password" autocomplete="current-password" />
+        <button class="btn" type="submit" id="authSubmit" style="width:100%;justify-content:center">Log in</button>
+      </form>
+      <div class="auth-links">
+        <a data-auth="signup">Create account</a><a data-auth="forgot">Forgot password?</a><a data-auth="login" hidden>Back to log in</a>
+      </div>
+      <p class="muted" id="authMsg"></p>
+    </div>
+  </div>
+
+  <script src="js/config.js"></script>
   <script src="js/data.js"></script>
+  <script src="js/backend.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/auth.js"></script>
 </body>
 </html>
