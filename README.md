@@ -49,19 +49,36 @@ supabase/dev_open_access.sql   testing without login (turn off later)
 
 ## Set up Supabase (one time)
 
-1. **Database:** SQL Editor → paste `supabase/migrations/001_init.sql` → Run.
-2. **Test without login:** also run `supabase/dev_open_access.sql`. (Run `dev_close_access.sql` before real volume.)
-3. **Dashboard:** put your Project URL and anon key in `js/config.js`. The dashboard switches from demo to live data.
+1. **Database:** SQL Editor → paste `supabase/migrations/001_init.sql` → Run. (It creates your first store, "Presela". If you ran an older version, wipe the project's public tables and run this one.)
+2. **Test without login:** also run `supabase/dev_open_access.sql`. (Run `dev_close_access.sql` before real volume.) API keys stay locked even in test mode.
+3. **Dashboard:** put your **Project URL** and **anon key** in `js/config.js` (Project Settings → API). The dashboard switches from demo to live data. Never put the service_role key there.
 4. **Functions:** install the Supabase CLI, then
    ```
    supabase link --project-ref YOUR-REF
-   cp .env.example .env   # fill in keys
+   cp .env.example .env   # set SETUP_TOKEN (any password you pick) and ANTHROPIC_API_KEY
    supabase secrets set --env-file .env
    supabase functions deploy process-inbox
    supabase functions deploy take-action
+   supabase functions deploy store-admin
    ```
-5. **Worker schedule:** edit and run `supabase/cron.sql`.
-6. **Auth emails:** Authentication → URL Configuration → set Site URL to your dashboard URL so reset links work.
+5. **Worker schedule:** edit and run `supabase/cron.sql`. It checks every active store each minute.
+6. **Connect the store:** open the dashboard → **Stores & Keys** → enter the setup password → **Set up** next to Email, Shopify and AI. Each one saves and tests right away.
+7. **Auth emails (when login is on):** Authentication → URL Configuration → set Site URL to your dashboard URL.
+
+## Where each key comes from
+
+| What | Where to find it | Where it goes |
+|---|---|---|
+| Supabase URL + anon key | Supabase → Project Settings → API | `js/config.js` |
+| Setup password | You make it up | Supabase secret `SETUP_TOKEN` |
+| Anthropic API key | console.anthropic.com → API keys | Supabase secret `ANTHROPIC_API_KEY` (shared) or per store |
+| Atomic Mail inbox key | dashboard.atomicmail.ai → the inbox → Connect | Stores & Keys → Email |
+| Shopify Client ID + Secret | Shopify admin → Settings → Apps → Develop apps → Dev Dashboard → your app → Settings (scopes: read_orders, write_orders, read_customers) | Stores & Keys → Shopify |
+| Reign | No public API confirmed yet | optional |
+
+## Add another store
+
+Stores & Keys → **Add store** (name + support email). It gets its own copy of the playbook, its own numbers and live feed, and its own keys. Switch stores from the top of the sidebar. The worker picks it up automatically once its inbox is connected.
 
 ## Turn login on later
 
@@ -71,12 +88,9 @@ Run `supabase/dev_close_access.sql`, then set `REQUIRE_AUTH: true` in `js/config
 
 `support_stats` view: replies sent in 30 days × minutes per email ÷ 60 = hours saved. Hours × rep hourly rate − AI cost = money saved. Change the rate and minutes in Settings.
 
-## Still needed from you
+## Not yet proven against the real services
 
-- Atomic Mail JMAP session URL + inbox API key for support@presela.com
-- Anthropic API key
-- Shopify custom app token (read_orders, write_orders, read_customers)
-- Reign API docs/key (until then, VIP cancels show as "do it in Reign")
+The Atomic Mail (MCP) and Shopify (client credentials) connections are tested against mock servers only. The **Test** buttons on Stores & Keys show the exact error if a real service answers differently.
 
 ## Phase 2: zero-rep features
 

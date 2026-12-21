@@ -24,7 +24,7 @@
     dashboard: ['Dashboard', 'Every email, every reply, in real time.'], live: ['Live Feed', 'Watch the AI work.'], inbox: ['Inbox', 'All customer emails and AI replies.'],
     approvals: ['Approvals', 'Drafts the AI wants you to check.'], escalations: ['Escalations', 'Only what truly needs you.'], customers: ['Customers', 'Full history per customer.'],
     analytics: ['Analytics', 'How support is performing.'], playbook: ['Playbook', 'The rules the AI follows.'], automations: ['Automations', 'Control what sends on its own.'],
-    integrations: ['Integrations', 'Connect email, store, tracking and payments.'], settings: ['Settings', 'Guardrails and limits.'],
+    integrations: ['Integrations', 'Everything that can plug in, now and later.'], stores: ['Stores & Keys', 'Add stores and connect each one\'s inbox, Shopify and AI.'], settings: ['Settings', 'Guardrails and limits.'],
   };
   function go(view) {
     document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === view));
@@ -37,14 +37,15 @@
   document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) go(g.dataset.goto); });
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   $('#globalSearch').oninput = (e) => { search = e.target.value.toLowerCase(); if (!document.querySelector('#view-inbox.active')) go('inbox'); else renderInbox(); };
-  $('#pauseBtn').onclick = () => {
-    paused = !paused;
+  function setPausedUI(v, announce) {
+    paused = v;
     $('#pauseBtn').innerHTML = paused ? '<i data-lucide="play"></i><span>Resume AI</span>' : '<i data-lucide="pause"></i><span>Pause AI</span>';
     document.querySelector('.ai-status').classList.toggle('paused', paused);
     document.querySelector('.ai-status b').textContent = paused ? 'AI Agent Paused' : 'AI Agent Online';
-    if (B.live) B.setPaused(paused);
-    toast(paused ? 'AI paused. New emails just wait for you.' : 'AI resumed.', paused ? 'red' : '', paused ? 'pause' : 'play'); icons();
-  };
+    if (announce) { window.Stores.setPaused(paused); toast(paused ? 'AI paused. New emails just wait for you.' : 'AI resumed.', paused ? 'red' : '', paused ? 'pause' : 'play'); }
+    icons();
+  }
+  $('#pauseBtn').onclick = () => setPausedUI(!paused, true);
 
   function toast(msg, cls = '', icon = 'check-circle') {
     const t = document.createElement('div'); t.className = 'toast ' + cls; t.innerHTML = `<i data-lucide="${icon}"></i><span>${msg}</span>`;
@@ -52,14 +53,14 @@
   }
 
   // Custom dialog (replaces browser confirm/prompt/alert)
-  function modal({ title, body = '', icon = 'help-circle', tone = 'blue', confirm = 'Confirm', cancel = 'Cancel', input = null, details = [] }) {
+  function modal({ title, body = '', icon = 'help-circle', tone = 'blue', confirm = 'Confirm', cancel = 'Cancel', input = null, inputType = 'text', details = [] }) {
     return new Promise(resolve => {
       const el = document.createElement('div'); el.className = 'modal-overlay';
       el.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
         <div class="modal-icon ${tone}"><i data-lucide="${icon}"></i></div>
         <h3 class="modal-title">${title}</h3>${body ? `<p class="modal-body">${body}</p>` : ''}
         ${details.length ? `<div class="modal-details">${details.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}
-        ${input !== null ? `<input type="text" class="modal-input" placeholder="${esc(input)}">` : ''}
+        ${input !== null ? `<input type="${inputType}" class="modal-input" placeholder="${esc(input)}">` : ''}
         <div class="modal-actions">${cancel ? `<button class="btn ghost" data-r="0">${cancel}</button>` : ''}<button class="btn ${tone === 'red' ? 'danger' : tone === 'amber' ? 'amber' : tone === 'green' ? 'green' : ''}" data-r="1">${confirm}</button></div></div>`;
       document.body.appendChild(el); icons();
       requestAnimationFrame(() => el.classList.add('show'));
@@ -174,15 +175,18 @@
     // Don't move the list under you: show a "new emails" button instead of re-rendering
     if (full && ['inbox', 'approvals', 'escalations', 'customers'].includes(active)) { newSince++; showNewPill(active); }
   }
-  // seed feed from history
-  D.tickets.slice(0, 25).reverse().forEach(t => {
-    pushFeed('received', `Email received from ${t.customer.name}`, `"${t.subject}"`, t);
-    if (t.status === 'resolved') pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
-    if (t.status === 'escalated') pushFeed('escalated', `Escalated to you: ${catOf(t.category).name}`, t.customer.name, t);
-    if (t.status === 'pending') pushFeed('draft', 'Draft ready for approval', t.customer.name, t);
-  });
-  feed.forEach((f, i) => f.time = Date.now() - i * 70000);
-  const simTimer = setInterval(() => { if (!B.live && Math.random() < .8) simulateEmail(); }, 25000);
+  function seedFeed() {
+    feed.length = 0;
+    D.tickets.slice(0, 25).reverse().forEach(t => {
+      pushFeed('received', `Email received from ${t.customer.name}`, `"${t.subject}"`, t);
+      if (t.status === 'resolved') pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
+      if (t.status === 'escalated') pushFeed('escalated', `Escalated to you: ${catOf(t.category).name}`, t.customer.name, t);
+      if (t.status === 'pending') pushFeed('draft', 'Draft ready for approval', t.customer.name, t);
+    });
+    feed.forEach((f, i) => f.time = Date.now() - i * 70000);
+  }
+  seedFeed();
+  const simTimer = setInterval(() => { if (!B.live && window.Stores.current()?.id === 'demo' && Math.random() < .8) simulateEmail(); }, 25000);
   setInterval(() => { const a = document.querySelector('.view.active').id; if (a === 'view-live') renderFeed('#liveFeed'); }, 15000);
 
   // ---------- Inbox ----------
@@ -412,7 +416,7 @@
       <div><label>Rule</label><textarea rows="5" class="f-rule">${esc(c.rule)}</textarea></div>
       <div><label>Example reply</label><textarea rows="5" class="f-ex">${esc(c.example)}</textarea></div></div>`).join('');
     document.querySelectorAll('.rule').forEach(r => r.querySelectorAll('input,textarea').forEach(i => i.onchange = () => {
-      const c = catOf(r.dataset.id); c.name = r.querySelector('.f-name').value; c.rule = r.querySelector('.f-rule').value; c.example = r.querySelector('.f-ex').value; saveCats(); if (B.live) B.savePlaybook(c); toast('Playbook saved', '', 'save');
+      const c = catOf(r.dataset.id); c.name = r.querySelector('.f-name').value; c.rule = r.querySelector('.f-rule').value; c.example = r.querySelector('.f-ex').value; saveCats(); if (B.live) B.savePlaybook(B.storeId, c); toast('Playbook saved', '', 'save');
     }));
     icons();
   }
@@ -422,14 +426,14 @@
   function renderAutomations() {
     $('#autoList').innerHTML = '<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Everything starts on <b>Draft</b>. Refunds, cancels, replacements and chargeback refunds <b>never run automatically</b>. You press Take action.</div></div>' + D.CATEGORIES.map(c => `<div class="auto-row"><div class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${c.mode === 'auto' ? 'AI sends the reply on its own' : c.mode === 'draft' ? 'AI drafts, you click send' : 'Always goes to you'}${c.action ? ' · <span style="color:var(--amber)">Action (' + esc(c.action) + ') always needs your click</span>' : ''}</p></div>
       <div class="seg" data-id="${c.id}">${['auto', 'draft', 'human'].map(m => `<button data-m="${m}" class="${c.mode === m ? 'active' : ''}">${{ auto: 'Auto-send', draft: 'Draft', human: 'Human' }[m]}</button>`).join('')}</div></div>`).join('');
-    document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => { const c = catOf(s.dataset.id); c.mode = b.dataset.m; saveCats(); if (B.live) B.savePlaybook(c); renderAutomations(); toast(`${c.name} → ${b.textContent}`, '', 'workflow'); }));
+    document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => { const c = catOf(s.dataset.id); c.mode = b.dataset.m; saveCats(); if (B.live) B.savePlaybook(B.storeId, c); renderAutomations(); toast(`${c.name} → ${b.textContent}`, '', 'workflow'); }));
     icons();
   }
 
   // ---------- Integrations ----------
   function renderIntegrations() {
     const ints = [
-      ['Atomic Mail', 'support@presela.com via JMAP / MCP. Reads and sends every email.', 'mail', '#3b82f6', 'Next'],
+      ['Atomic Mail', 'Reads and sends every email for the store.', 'mail', '#3b82f6', 'Next'],
       ['AI model', 'Claude / Grok API. Categorizes, drafts and writes replies.', 'brain', '#a855f7', 'Next'],
       ['Shopify', 'Order lookups, refunds, address changes, cancels.', 'shopping-bag', '#22c55e', 'Next'],
       ['ParcelPanel', 'Live tracking status and ETAs.', 'truck', '#06b6d4', 'Next'],
@@ -439,7 +443,7 @@
       ['Chargeback alerts', 'Ethoca / Verifi alerts once BIN & CAID arrive. Flags only, you decide.', 'shield-alert', '#ef4444', 'Later'],
       ['Facebook & Instagram DMs', 'Answer comments and DMs with the same playbook.', 'message-circle', '#3b82f6', 'Later'],
     ];
-    $('#intGrid').innerHTML = ints.map(([n, d, i, c, s]) => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${i}"></i></div><div style="flex:1"><b>${n}</b></div><span class="tag ${s === 'Next' ? 'amber' : ''}">${s === 'Next' ? 'Phase 1' : 'Phase 2'}</span></div><p class="muted">${d}</p><button class="btn ghost sm" onclick="modal({title:'Connect ${n}',body:'Add its API key to your Supabase secrets (.env.example lists every key). Steps are in the README.',icon:'plug',confirm:'Got it',cancel:''})"><i data-lucide="plug"></i>Connect</button></div>`).join('');
+    $('#intGrid').innerHTML = ints.map(([n, d, i, c, s]) => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${i}"></i></div><div style="flex:1"><b>${n}</b></div><span class="tag ${s === 'Next' ? 'amber' : ''}">${s === 'Next' ? 'Phase 1' : 'Phase 2'}</span></div><p class="muted">${d}</p><button class="btn ghost sm" data-goto="stores"><i data-lucide="plug"></i>${['Atomic Mail', 'AI model', 'Shopify', 'Reign CRM'].includes(n) ? 'Set up in Stores' : 'Coming later'}</button></div>`).join('');
     icons();
   }
 
@@ -449,30 +453,49 @@
       ['minutesPerEmail', 'Minutes a human takes per email', 'Used for hours-saved.', 'number'], ['escalatePhone', 'Escalation phone number', 'Gets a text for chargebacks and angry customers.', 'text'],
       ['signature', 'Email signature', 'Added to every reply.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select']];
     $('#settingsForm').innerHTML = f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'select' ? `<select data-k="${k}">${['Friendly & short', 'Professional', 'Warm & detailed'].map(o => `<option ${settings[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(settings[k])}">`}</div>`).join('');
-    document.querySelectorAll('#settingsForm [data-k]').forEach(i => i.onchange = () => { settings[i.dataset.k] = i.type === 'number' ? +i.value : i.value; store.set('settings', settings); if (B.live) B.saveSettings(settings); toast('Settings saved', '', 'save'); });
+    document.querySelectorAll('#settingsForm [data-k]').forEach(i => i.onchange = () => { settings[i.dataset.k] = i.type === 'number' ? +i.value : i.value; store.set('settings', settings); window.Stores.saveSettings(settings); toast('Settings saved', '', 'save'); });
   }
 
   function render(view) {
     ({ dashboard: renderDashboard, live: () => renderFeed('#liveFeed'), inbox: renderInbox, approvals: () => cardList('#approvalList', 'pending', 'All caught up. No drafts waiting.'),
       escalations: () => cardList('#escList', 'escalated', 'Nothing needs you right now.'), customers: renderCustomers, analytics: renderAnalytics, playbook: renderPlaybook,
-      automations: renderAutomations, integrations: renderIntegrations, settings: renderSettings }[view] || (() => {}))();
+      automations: renderAutomations, integrations: renderIntegrations, settings: renderSettings, stores: () => window.Stores.onShow() }[view] || (() => {}))();
     updateBadges(); icons();
   }
 
   window.App = { pushFeed, refreshLive, render, toast };
-  render('dashboard');
 
-  // ---------- Live mode (Supabase) ----------
-  if (B.enabled) {
-    $('#aiStatusSub').textContent = 'Connecting to Supabase…';
-    B.loadAll(D).then(async () => {
-      const st = await B.getSettings();
-      if (st) { Object.assign(settings, { repHourly: +st.rep_hourly_rate, minutesPerEmail: +st.minutes_per_email, escalatePhone: st.escalate_phone || '', signature: st.signature, tone: st.tone }); if (st.paused !== paused) $('#pauseBtn').click(); }
-      feed.length = 0;
-      (B.events || []).slice().reverse().forEach(e => { pushFeed(e.type, e.title, e.sub || '', null); feed[0].time = new Date(e.created_at).getTime(); });
-      B.subscribe(async (e) => { pushFeed(e.type, e.title, e.sub || '', null); if (e.ticket_id) await B.refreshTicket(e.ticket_id, D); refreshLive(true); if (e.type === 'escalated') toast(e.title, 'red', 'siren'); });
-      $('#aiStatusSub').textContent = 'Live · connected to Supabase';
-      render(document.querySelector('.view.active').id.replace('view-', ''));
-    }).catch(err => { console.error(err); $('#aiStatusSub').textContent = 'Supabase error, showing demo'; toast('Supabase: ' + err.message, 'red', 'alert-triangle'); });
+  // ---------- Stores: load one store's data at a time ----------
+  const demoBackup = { tickets: D.tickets.slice(), days: D.days.map(d => ({ ...d })), cats: JSON.parse(JSON.stringify(D.CATEGORIES)) };
+  const blankDays = () => Array.from({ length: 14 }, (_, i) => ({ label: new Date(Date.now() - (13 - i) * 86400000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), automated: 0, manual: 0 }));
+  const setCats = (cats) => { D.CATEGORIES.length = 0; JSON.parse(JSON.stringify(cats)).forEach(c => D.CATEGORIES.push(c)); };
+  let loadSeq = 0;
+  async function loadStore(st) {
+    const my = ++loadSeq;
+    selectedTicket = null; selectedCustomer = null; newSince = 0; $('#newPill')?.remove(); inboxF.page = 1;
+    if (!st) { D.tickets.length = 0; feed.length = 0; $('#aiStatusSub').textContent = 'Add a store to begin'; render(document.querySelector('.view.active').id.replace('view-', '')); return; }
+    Object.assign(settings, { repHourly: +st.rep_hourly_rate || 17, minutesPerEmail: +st.minutes_per_email || 4, escalatePhone: st.escalate_phone || '', signature: st.signature || 'Support', tone: st.tone || 'Friendly & short' });
+    setPausedUI(!!st.paused, false);
+    if (B.enabled) {
+      $('#aiStatusSub').textContent = 'Loading ' + st.name + '…';
+      try {
+        await B.loadAll(D, st.id); if (my !== loadSeq) return;
+        feed.length = 0;
+        (B.events || []).slice().reverse().forEach(e => { pushFeed(e.type, e.title, e.sub || '', null); feed[0].time = new Date(e.created_at).getTime(); });
+        B.subscribe(st.id, async (e) => { if (st.id !== window.Stores.current()?.id) return; pushFeed(e.type, e.title, e.sub || '', null); if (e.ticket_id) await B.refreshTicket(e.ticket_id, D); refreshLive(true); if (e.type === 'escalated') toast(e.title, 'red', 'siren'); });
+        $('#aiStatusSub').textContent = 'Live · ' + st.name;
+      } catch (err) { console.error(err); $('#aiStatusSub').textContent = 'Supabase error'; toast('Supabase: ' + err.message, 'red', 'alert-triangle'); D.tickets.length = 0; feed.length = 0; }
+    } else if (st.id === 'demo') {
+      D.tickets.splice(0, D.tickets.length, ...demoBackup.tickets); D.days.splice(0, D.days.length, ...demoBackup.days); setCats(demoBackup.cats); seedFeed();
+      $('#aiStatusSub').textContent = 'Demo mode · simulated data';
+    } else {
+      D.tickets.length = 0; D.days.splice(0, D.days.length, ...blankDays()); setCats(demoBackup.cats); feed.length = 0;
+      $('#aiStatusSub').textContent = 'Demo mode · new store, no emails yet';
+    }
+    render(document.querySelector('.view.active').id.replace('view-', ''));
   }
+  window.Stores.onChange((st) => loadStore(st));
+  if (B.enabled) { D.tickets.length = 0; D.days.splice(0, D.days.length, ...blankDays()); feed.length = 0; }   // never flash demo data in live mode
+  render('dashboard');
+  window.Stores.init().then(() => loadStore(window.Stores.current())).catch(err => { console.error(err); $('#aiStatusSub').textContent = 'Supabase error'; toast('Supabase: ' + err.message, 'red', 'alert-triangle'); });
 })();

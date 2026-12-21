@@ -5,7 +5,7 @@ window.Backend = (() => {
   const sb = enabled ? window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY) : null;
   const COLORS = ['#3b82f6', '#a855f7', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899', '#8b5cf6'];
   const colorFor = (s) => COLORS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
-  const B = { enabled, live: false, sb, stats: null };
+  const B = { enabled, live: false, sb, stats: null, storeId: null, channel: null };
 
   function mapTicket(r) {
     const msgs = (r.messages || []).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
@@ -20,13 +20,16 @@ window.Backend = (() => {
     };
   }
 
-  B.loadAll = async (D) => {
+  B.listStores = async () => { const { data, error } = await sb.from('stores').select('*').order('created_at'); if (error) throw error; return data; };
+
+  B.loadAll = async (D, storeId) => {
+    B.storeId = storeId;
     const [pb, tk, st, dv, ev] = await Promise.all([
-      sb.from('playbook').select('*').order('sort'),
-      sb.from('tickets').select('*, customers(name,email), messages(direction,body,sent_by,created_at)').order('created_at', { ascending: false }).limit(1000),
-      sb.from('support_stats').select('*').single(),
-      sb.from('daily_volume').select('*').order('day'),
-      sb.from('events').select('*').order('created_at', { ascending: false }).limit(100),
+      sb.from('playbook').select('*').eq('store_id', storeId).order('sort'),
+      sb.from('tickets').select('*, customers(name,email), messages(direction,body,sent_by,created_at)').eq('store_id', storeId).order('created_at', { ascending: false }).limit(1000),
+      sb.from('support_stats').select('*').eq('store_id', storeId).maybeSingle(),
+      sb.from('daily_volume').select('*').eq('store_id', storeId).order('day'),
+      sb.from('events').select('*').eq('store_id', storeId).order('created_at', { ascending: false }).limit(100),
     ]);
     for (const r of [pb, tk, st, dv, ev]) if (r.error) throw r.error;
     if (pb.data.length) { D.CATEGORIES.length = 0; pb.data.forEach(p => D.CATEGORIES.push({ id: p.id, name: p.name, icon: p.icon, color: p.color, mode: p.mode, rule: p.rule, example: p.example, action: p.action_label, actionType: p.action_type })); }
@@ -41,16 +44,40 @@ window.Backend = (() => {
     if (i >= 0) D.tickets[i] = t; else D.tickets.unshift(t);
   };
 
-  B.subscribe = (onEvent) => sb.channel('events').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events' }, p => onEvent(p.new)).subscribe();
+  B.subscribe = (storeId, onEvent) => {
+    if (B.channel) sb.removeChannel(B.channel);
+    B.channel = sb.channel('events-' + storeId).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events', filter: 'store_id=eq.' + storeId }, p => onEvent(p.new)).subscribe();
+  };
 
   // type: 'send_reply' | 'run_suggested' | 'skip'
   B.act = async (ticketId, type, extra = {}) => {
     const { data, error } = await sb.functions.invoke('take-action', { body: { ticket_id: ticketId, type, ...extra } });
-    if (error) throw error; if (data?.error) throw new Error(data.error); return data;
+    if (error) throw new Error(await errText(error)); if (data?.error) throw new Error(data.error); return data;
   };
-  B.savePlaybook = (c) => sb.from('playbook').upsert({ id: c.id, name: c.name, icon: c.icon, color: c.color, mode: c.mode, rule: c.rule, example: c.example });
-  B.saveSettings = (s) => sb.from('app_settings').update({ rep_hourly_rate: s.repHourly, minutes_per_email: s.minutesPerEmail, escalate_phone: s.escalatePhone, signature: s.signature, tone: s.tone }).eq('id', 1);
-  B.setPaused = (paused) => sb.from('app_settings').update({ paused }).eq('id', 1);
-  B.getSettings = async () => (await sb.from('app_settings').select('*').eq('id', 1).single()).data;
+  async function errText(error) { try { const j = await error.context.json(); return j.error || error.message; } catch { return error.message; } }
+
+  B.savePlaybook = (storeId, c) => sb.from('playbook').upsert({ store_id: storeId, id: c.id, name: c.name, icon: c.icon, color: c.color, mode: c.mode, rule: c.rule, example: c.example }, { onConflict: 'store_id,id' });
+  B.saveSettings = (storeId, s) => sb.from('stores').update({ rep_hourly_rate: s.repHourly, minutes_per_email: s.minutesPerEmail, escalate_phone: s.escalatePhone, signature: s.signature, tone: s.tone }).eq('id', storeId);
+  B.setPaused = (storeId, paused) => sb.from('stores').update({ paused }).eq('id', storeId);
+
+  // ----- Store setup (keys never come back to the browser; only "set / not set") -----
+  B.hasToken = () => !!sessionStorage.getItem('psa_setup');
+  B.unlock = async () => {
+    const tok = await window.modal({ title: 'Setup password', body: 'This is the SETUP_TOKEN you set in Supabase (README, step 4). It protects your API keys until login is turned on.', icon: 'key-round', input: 'Setup password', inputType: 'password', confirm: 'Unlock', cancel: 'Cancel' });
+    if (!tok) throw new Error('Cancelled');
+    sessionStorage.setItem('psa_setup', tok); return tok;
+  };
+  B.admin = async (payload) => {
+    const tok = sessionStorage.getItem('psa_setup') || await B.unlock();
+    const { data, error } = await sb.functions.invoke('store-admin', { body: payload, headers: { 'x-setup-token': tok } });
+    if (error) { if (error.context?.status === 401) sessionStorage.removeItem('psa_setup'); throw new Error(await errText(error)); }
+    if (data?.error) throw new Error(data.error);
+    return data;
+  };
+  B.fetchNow = async (storeId) => {
+    const { data, error } = await sb.functions.invoke('process-inbox', { body: { store_id: storeId } });
+    if (error) throw new Error(await errText(error)); if (!data?.ok) throw new Error(data?.error || 'Failed');
+    const r = data.results?.[0] || {}; if (r.error) throw new Error(r.error); return r;
+  };
   return B;
 })();
