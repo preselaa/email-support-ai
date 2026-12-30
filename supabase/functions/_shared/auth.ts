@@ -48,7 +48,7 @@ export async function storeOfTicket(d: Deps, ticketId: string): Promise<string> 
   return t.store_id;
 }
 
-/** First login: turn invitations for this email into access. The very first owner is named by the OWNER_EMAIL secret. */
+/** First login: turn invitations for this email into access. The very first owner is the address in app_config.owner_email (or the OWNER_EMAIL secret). */
 export async function whoami(d: Deps, w: Who) {
   const c = requireLogin(w);
   const email = c.email.toLowerCase(), need = await mfaRequired(d);

@@ -516,7 +516,7 @@
     const lastCheck = h.last_mail_check ? Date.now() - new Date(h.last_mail_check) : null;
     return [
       { ok: demo || !!S.me?.mfa_required, name: 'Login is on', text: demo || S.me?.mfa_required ? 'Nobody gets in without an invitation, a password and a second code.' : 'The second code is switched off in the database. Turn it back on before going live: see SETUP.md, "If something goes wrong".' },
-      { ok: st.encryption_ready, name: 'Keys are stored encrypted', text: st.encryption_ready ? 'The KEYS_ENCRYPTION_KEY secret is set.' : 'Set the KEYS_ENCRYPTION_KEY secret in Supabase (SETUP.md, step 3).' },
+      { ok: st.encryption_ready, name: 'Keys are stored encrypted', text: st.encryption_ready ? 'The key that locks your saved keys is in place.' : 'The key that locks saved keys is missing. Run 003_settings_in_database.sql in Supabase (SETUP.md, step 1).' },
       { ok: st.has.ai, name: 'AI', text: st.has.ai ? (st.has.ai_shared ? 'Using the shared Claude key.' : 'Claude key saved for this store.') : 'Add a Claude API key.', go: 'connect' },
       { ok: st.has.shopify, name: 'Shopify', text: st.has.shopify ? 'Connected: orders, tracking and address changes.' : 'Connect Shopify so orders can be looked up.', go: 'connect' },
       { ok: st.has.reign, warn: st.has.reign && st.has.reign_meta?.mode === 'test', name: 'Reign', text: st.has.reign ? (st.has.reign_meta?.mode === 'test' ? 'Connected with a SANDBOX key: refunds and cancels move no real money. Swap to a live key to go live.' : 'Connected: memberships, refunds and cancels.') : 'Connect Reign so refunds and cancels really happen.', go: 'connect' },

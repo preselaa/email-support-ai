@@ -45,3 +45,11 @@ What was chosen and why. When something was unclear, the safest option won.
 - **AI model: `claude-sonnet-5-6`.** Checked against Claude's model list on Dec 30, 2026. Change it with the `AI_MODEL` secret.
 - **Mail reading runs inside Supabase.** The separate worker is only a backup, because Supabase could not be tested from here.
 - **Old refund records prove nothing.** The old app marked Shopify refunds as done, but no money moved. The new one ignores them.
+
+## Setup and going online (Dec 30, 2026)
+
+- **No secrets to type.** The key that locks saved keys and the worker's password are made by the database itself and kept in Supabase Vault. Typing them by hand was the riskiest step for someone who doesn't code, and the old schedule had the password in plain text. If a function secret with the same name is set, the key from the secret still wins, so moving it can never swap the key that locks saved keys.
+- **Owner email and app address live in the database** (`app_config`). The app reads them again every minute.
+- **Putting the server online.** Supabase's command line needs a personal access token, and that must never go through a chat. So each of the four functions on Supabase is one line that loads the packaged code (`dist/functions/`) from one fixed commit of this repo. A fixed commit can't change, and Supabase copies the code when it is deployed, so GitHub being down later doesn't matter. A test fails if `dist/functions` doesn't match the source.
+- **What was changed on the live Supabase project:** the upgrade files 002 and 003, the extensions `pg_cron` and `pg_net`, the four functions, the every-minute schedule, and the app's address. Nothing was deleted. The old open test mode was closed. No real email, order or membership was touched, and no key was entered.
+- **The old project was not gone, it was asleep.** Free Supabase projects pause after about a week without use. The every-minute check should keep it awake. No plan was bought or upgraded.

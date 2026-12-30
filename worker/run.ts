@@ -2,17 +2,21 @@
 // It runs the SAME code as the process-inbox function, and can run next to it: they share locks, so nothing is read or answered twice.
 // It does not help with iCloud: replies you approve are sent by Supabase, which blocks the port iCloud needs.
 // Run it on any always-on machine:   npm install && npm run worker
-// It needs these in the environment: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (the secret key), SUPABASE_DB_URL, KEYS_ENCRYPTION_KEY.
+// It needs these in the environment: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (the secret key), SUPABASE_DB_URL.
+// The key that unlocks saved keys is read from the database Vault (003_settings_in_database.sql), like the functions do.
 // Plus every other secret the functions have (Google, Microsoft, shared AI key). Without them those inboxes would show an error.
 import postgres from 'postgres';
 import type { Deps } from '../supabase/functions/_shared/types.ts';
-import { pgDb, supabaseFiles } from '../supabase/functions/_shared/pg.ts';
+import { pgDb, supabaseFiles, storedSettings, settingReader } from '../supabase/functions/_shared/pg.ts';
 import { plugFor } from '../supabase/functions/_shared/mail/index.ts';
 import { tick } from '../supabase/functions/_shared/jobs.ts';
 
-const env = (k: string) => process.env[k];
-for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_DB_URL', 'KEYS_ENCRYPTION_KEY']) if (!env(k)) { console.error(`Missing ${k}. See SETUP.md, "Separate worker".`); process.exit(1); }
+let stored: Record<string, string> = {};
+const env = settingReader((k) => process.env[k], () => stored);
+for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_DB_URL']) if (!env(k)) { console.error(`Missing ${k}. See SETUP.md, "Separate worker".`); process.exit(1); }
 const sql = postgres(env('SUPABASE_DB_URL')!, { prepare: false, max: 3, onnotice: () => {} });
+stored = await storedSettings(pgDb(sql));
+if (!env('KEYS_ENCRYPTION_KEY')) { console.error('The key that unlocks saved keys was not found. Run supabase/migrations/003_settings_in_database.sql first (SETUP.md, step 1).'); process.exit(1); }
 const d: Deps = {
   db: pgDb(sql), fetch: (i, o) => fetch(i, o), now: () => new Date(), env, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   files: supabaseFiles(fetch, env('SUPABASE_URL')!, env('SUPABASE_SERVICE_ROLE_KEY')!), verifyUser: () => Promise.resolve(null),

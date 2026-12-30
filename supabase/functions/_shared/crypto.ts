@@ -5,7 +5,7 @@ const b64 = (u: Uint8Array) => { let s = ''; for (const b of u) s += String.from
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 async function key(master: string, usage: KeyUsage[]): Promise<CryptoKey> {
-  if (!master || master.length < 32) throw new Error('KEYS_ENCRYPTION_KEY is missing or too short. Set it as a Supabase secret (see SETUP.md, step 3).');
+  if (!master || master.length < 32) throw new Error('KEYS_ENCRYPTION_KEY is missing or too short. Run 003_settings_in_database.sql in Supabase (see SETUP.md, step 1).');
   const raw = await crypto.subtle.digest('SHA-256', te.encode(master));
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, usage);
 }

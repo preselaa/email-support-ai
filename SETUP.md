@@ -13,15 +13,29 @@ Buttons move sometimes. Lines marked **(not checked)** come from memory or from 
 
 ---
 
+## Already done for Presela (Dec 30, 2026)
+
+For the Presela project (`hlhnbdgstbrhlhojadsy`), Claude already did **steps 1, 4 and 5** and half of step 3, through the Supabase connection. So for Presela you only do:
+
+1. **Step 2** (turn off sign-ups, make your login, set the app's address).
+2. **Step 3**, the one line with your email.
+3. **Step 6** (open the app and scan the code).
+4. Then steps 9 and 10.
+
+Setting up a brand-new Supabase project instead? Do every step.
+
+---
+
 ## Step 1. Supabase: the project and the database
 
-1. Log in at supabase.com. Open the project whose address starts with `hlhnbdgstbrhlhojadsy`.
-   - Can't find it? Try your other Supabase logins. If it is really gone, click **New project** and name it `support ai`. Then read "New project" at the bottom of this page.
+1. Log in at supabase.com. Open the project whose address starts with `hlhnbdgstbrhlhojadsy`. It is named **AI Customer Support**.
+   - Starting fresh? Click **New project** and name it `support ai`. Then read "New project" at the bottom of this page.
 2. On the left, click **SQL Editor**, then make a new query.
 3. Open [supabase/migrations/001_init.sql](supabase/migrations/001_init.sql) here on GitHub. Click the copy button. Paste it in Supabase and click **Run**.
 4. Do the same with [supabase/migrations/002_safe_launch.sql](supabase/migrations/002_safe_launch.sql).
+5. Do the same with [supabase/migrations/003_settings_in_database.sql](supabase/migrations/003_settings_in_database.sql).
 
-Both files are safe to run twice. The second one shuts the old "no login" test mode. Until it has run, strangers can read whatever is in that database, so do not skip it.
+All three files are safe to run twice. The second one shuts the old "no login" test mode. The third one makes the app's two secret passwords inside the database and locks them in Supabase's **Vault**. Nobody types them and nobody sees them.
 
 ## Step 2. Your login
 
@@ -39,42 +53,39 @@ There is no "create account" button in the app. That is on purpose: only people 
 
 Good to know: Supabase's own mailer only writes to people on your Supabase team, and only 2 emails an hour. For a helper, see "Add a helper" below.
 
-## Step 3. The secrets
+## Step 3. Say who the owner is
 
-First make two long random passwords. In the **SQL Editor** run this, and copy the two results somewhere safe, like a password manager:
+Open the **SQL Editor**, make a new query, paste this line, put the email of the login you made in step 2 between the quote marks, and click **Run**:
 
 ```sql
-select encode(gen_random_bytes(32), 'hex') as keys_encryption_key, encode(gen_random_bytes(32), 'hex') as worker_secret;
+update app_config set owner_email = lower('YOUR-LOGIN-EMAIL'), app_url = 'https://preselaa.github.io/email-support-ai/';
 ```
 
-Now open **Edge Functions → Secrets**. Add these, one by one, and click **Save**:
+That is all. The app notices within a minute. The email is not a secret. It only says which login becomes the owner.
 
-| Name | What to put in |
-|---|---|
-| `KEYS_ENCRYPTION_KEY` | The first random password |
-| `WORKER_SECRET` | The second random password |
-| `OWNER_EMAIL` | The email of the login you made in step 2 |
-| `APP_URL` | `https://preselaa.github.io/email-support-ai/` |
-
-**Never change `KEYS_ENCRYPTION_KEY` later.** It locks all your saved keys. If you change it, every key and inbox has to be entered again.
-
-You don't need any `SUPABASE_...` secrets. Supabase adds those itself.
+There are **no secrets to type** any more. The key that locks your saved keys, and the worker's password, were made in step 1 and live in the Vault. Leave them alone: if the first one is ever deleted, every key and inbox has to be entered again.
 
 ## Step 4. Put the server part online
 
-The app's server part is four small programs in this repo: `process-inbox`, `take-action`, `store-admin` and `mail-oauth`. Pick one way.
+The app's server part is four small programs in this repo: `process-inbox`, `take-action`, `store-admin` and `mail-oauth`.
 
-**Way A: in the browser**
+**For Presela this is done.** All four are online. Each one loads its code from one fixed version of this repo, so it can't change by itself.
 
-1. The new code must be on the `main` branch first (the pull request is merged).
+**After a code change, or on a new project,** pick one way:
+
+**Way A: ask Claude.** With Supabase connected in Claude, say "put the support app's server code online again". This is how Presela's was done.
+
+**Way B: in the browser**
+
+1. The new code must be on the `main` branch first.
 2. In Supabase open **Project Settings → Integrations**. Under **GitHub Integration** click **Authorize GitHub**, then **Authorize Supabase**.
 3. Pick the repo `preselaa/email-support-ai`. Working directory: `.`
 4. Turn on **Deploy to production**. Leave **Automatic branching** off. Click **Enable integration**.
-5. It deploys when `main` changes. If nothing shows under **Edge Functions**, the next small change on `main` should start it. (not checked)
+5. It deploys when `main` changes. (not checked)
 
-It runs the two database files from step 1 again by itself. That is fine. Supabase's help page does not say if this way costs money. If it asks you to pay, stop and use way B.
+It runs the database files from step 1 again by itself. That is fine. Supabase's help page does not say if this way costs money. If it asks you to pay, stop and use another way.
 
-**Way B: with the command line** (for someone who has a terminal, or Claude Code with your OK)
+**Way C: with the command line** (for someone who has a terminal)
 
 ```
 npx supabase login
@@ -86,25 +97,28 @@ npx supabase functions deploy
 
 ## Step 5. Check mail every minute
 
-1. Open [supabase/cron.sql](supabase/cron.sql). Copy all of it into a new query in the **SQL Editor**.
-2. Near the top, change two things. Keep the quote marks.
-   - `YOUR-PROJECT-REF` becomes `hlhnbdgstbrhlhojadsy`
-   - `YOUR-WORKER-SECRET` becomes the `WORKER_SECRET` from step 3
-3. Click **Run**. Then delete that query, because your secret is written in it.
+**For Presela this is done.** On a new project:
 
-**Check:** wait two minutes, then run this. `200` means it works. `401` means the two secrets are not the same. `404` means step 4 is not done.
+1. Open [supabase/cron.sql](supabase/cron.sql). Copy all of it into a new query in the **SQL Editor**.
+2. Near the top, change one thing. Keep the quote marks: `YOUR-PROJECT-REF` becomes the first part of your Supabase address.
+3. Click **Run**. There is no secret in this file, so you can keep the query.
+
+**Check:** wait two minutes, then run this. `200` means it works. `401` means step 1's third file was not run. `404` means step 4 is not done.
 
 ```sql
 select status_code, created from net._http_response order by id desc limit 3;
 ```
 
+**Good to know:** a free Supabase project goes to sleep when nobody uses it for about a week. Then the app shows "NetworkError". This every-minute check should keep it awake. If it ever sleeps anyway, open supabase.com, open the project and click **Restore**. It takes a few minutes.
+
 ## Step 6. Open the app
 
-1. On GitHub open the repo. Click **Settings → Pages**. Under **Build and deployment** pick **Deploy from a branch**. Branch: `main`. Folder: `/ (root)`. Click **Save**. Wait a few minutes.
+1. GitHub Pages is already on for this repo. (On a copy of the repo: **Settings → Pages → Deploy from a branch**, branch `main`, folder `/ (root)`, **Save**.)
 2. Open https://preselaa.github.io/email-support-ai/
+   - Still see the old screen with "Create account"? Hold Shift and press reload, or open it in a private window.
 3. Log in with the email and password from step 2.
 4. The app shows a square code picture. On your phone, install **Google Authenticator** (or Authy). Tap **+**, scan the picture, and type the 6 numbers.
-5. You should see your store, **Presela**. If you see "No access yet", `OWNER_EMAIL` is not exactly your login email.
+5. You should see your store, **Presela**. If you see "No access yet", the email in step 3 is not exactly your login email.
 6. Open **Settings** and pick your time zone.
 
 Made a new Supabase project? Do "New project" at the bottom first.
@@ -130,7 +144,7 @@ Want it simpler? Use **Gmail with app password** on the Connect page and skip th
    - `https://www.googleapis.com/auth/gmail.send`
 5. Open **Clients**. If there is no client yet, click **Create client** and pick **Web application**. Under **Authorized redirect URIs** add exactly:
    `https://hlhnbdgstbrhlhojadsy.supabase.co/functions/v1/mail-oauth`
-6. Copy the **Client ID** and **Client secret**. Add them in Supabase like in step 3, as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+6. Copy the **Client ID** and **Client secret**. In Supabase open **Edge Functions → Secrets** and add them as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Click **Save**.
 7. In the app: **Connect → Connect Gmail**.
 
 **If the sign-in dies every 7 days:** the Google app is an *External* one that is still in **Testing**. Open **Audience** and click **Publish app**, then connect again. Personal and Internal don't have this problem. When you reconnect, the app carries on where it stopped.
@@ -148,7 +162,7 @@ Outlook, Hotmail and Microsoft 365 don't take app passwords any more, so this is
 5. Click **API permissions → Add a permission → Microsoft Graph → Delegated permissions**. Tick `Mail.Read`, `Mail.Send`, `offline_access` and `User.Read`. Click **Add permissions**. (not checked)
 6. Click **Certificates & secrets → Client secrets → New client secret**. Copy the **Value** right away. It is shown once.
 7. On **Overview** copy the **Application (client) ID**.
-8. Add both in Supabase like in step 3, as `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
+8. In Supabase open **Edge Functions → Secrets** and add both as `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`. Click **Save**.
 9. In the app: **Connect → Connect Outlook**.
 
 **Put a reminder in your calendar.** That secret stops working after the time you picked, 24 months at most. Then make a new one and replace it in Supabase.
@@ -190,7 +204,7 @@ If the paste has no From: line, the app asks who sent it. Type the address you s
 2. Do step 9 and connect an inbox for that store. Each store has its own keys, inbox, playbook, people and numbers.
 3. One inbox can only belong to one store. The app refuses it twice, because both stores would answer the same email.
 
-Steps 1 to 8 are done once, for all stores.
+Steps 1 to 8 are done once, for all stores. A second store needs no new Supabase project and no new server code.
 
 ## Add a helper
 
@@ -213,7 +227,7 @@ You most likely don't need this. Use it only if an inbox **connects** fine, but 
 It is the same mail checker, running on a computer that is always on:
 
 1. Install Node.js 22 or newer. Download this repo.
-2. Give it the same secrets as in steps 3, 7 and 8. Plus `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (the secret key, from **Settings → API Keys**) and `SUPABASE_DB_URL` (press **Connect** at the top of Supabase).
+2. Give it the same secrets as in steps 7 and 8, if you did those. Plus `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (the secret key, from **Settings → API Keys**) and `SUPABASE_DB_URL` (press **Connect** at the top of Supabase).
 3. Run `npm install`, then `npm run worker`.
 
 It can run next to the schedule from step 5. Nothing gets answered twice. If an inbox does not connect at all, this won't help. Use Paste mode for it.
@@ -222,8 +236,9 @@ It can run next to the schedule from step 5. Nothing gets answered twice. If an 
 
 | What you see | What to do |
 |---|---|
-| "No access yet" | `OWNER_EMAIL` must be exactly your login email, and the user must be confirmed (step 2) |
-| "KEYS_ENCRYPTION_KEY is missing" | Step 3 |
+| "No access yet" | The email in step 3 must be exactly your login email, and the user must be confirmed (step 2) |
+| "NetworkError" when you open the app | The Supabase project is asleep. Open supabase.com, open the project, click **Restore**, wait a few minutes |
+| "KEYS_ENCRYPTION_KEY is missing" | Run the third file in step 1 |
 | "Email check is running" is not green | Do the check at the end of step 5 |
 | "Not sure it went through" | Press **Check**. Never do it again by hand first |
 | "Not sure this reply went out" | Look in the Sent folder, then pick **It was sent** or **Send again** |

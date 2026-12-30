@@ -19,7 +19,7 @@ The code is tested with made-up emails against fake versions of every service, a
 
 **Not tested yet, because it could not be reached while building:**
 
-- A real Supabase project, including login, the schedule, photo storage and live updates there
+- Login, photo storage and live updates on the real Supabase project (the database, the four functions and the schedule **are** tested there)
 - Reading an inbox (IMAP) from inside Supabase's edge functions
 - Real Yahoo, Gmail or Outlook inboxes
 - Reign, live or sandbox
@@ -34,10 +34,12 @@ So start with a test inbox and a sandbox key. The list is in [TODO-JAMES.md](TOD
 ```
 index.html, css/, js/            the dashboard. No build step
 vendor/                          bundled libraries (nothing loads from other sites except the font)
-supabase/migrations/             001 = first tables, 002 = safe-launch upgrade. Both can be run twice
+supabase/migrations/             001 = first tables, 002 = safe-launch upgrade, 003 = settings and secrets in the database. All can be run twice
 supabase/functions/_shared/      all the logic, shared by four thin functions
 supabase/cron.sql                the every-minute schedule. Its secret lives in the Vault
 worker/run.ts                    optional separate mail worker
+dist/functions/                  the four functions, each packed into one file (npm run build:functions). This is what runs online
+scripts/bundle-functions.mjs     makes dist/functions
 docs/REIGN-API-NOTES.md          what the app uses of Reign's API
 tests/                           unit and flow tests. tests/ui = browser tests
 ```

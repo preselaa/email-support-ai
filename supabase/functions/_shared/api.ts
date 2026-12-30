@@ -203,7 +203,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
       case 'save_keys': {
         await member(true);
         const s = p.secrets ?? {}; const svc: string = p.service;
-        if (master(d).length < 32) throw bad('Set the KEYS_ENCRYPTION_KEY secret in Supabase first (SETUP.md, step 3). Keys are only ever stored encrypted.');
+        if (master(d).length < 32) throw bad('The key that locks saved keys (KEYS_ENCRYPTION_KEY) is missing. Run 003_settings_in_database.sql in Supabase first (SETUP.md, step 1). Keys are only ever stored encrypted.');
         if (svc === 'shopify') {
           const cur = (await loadCreds(d, p.store_id)).shopify;
           if (s.shopify_domain) cur.domain = shopDomain(s.shopify_domain);          // saved together with the key, and only if both work
@@ -245,7 +245,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
       // ----- inboxes -----
       case 'connect_imap': {
         await member(true);
-        if (master(d).length < 32) throw bad('Set the KEYS_ENCRYPTION_KEY secret in Supabase first (SETUP.md, step 3).');
+        if (master(d).length < 32) throw bad('The key that locks saved keys (KEYS_ENCRYPTION_KEY) is missing. Run 003_settings_in_database.sql in Supabase first (SETUP.md, step 1).');
         const email = normEmail(p.email), password = String(p.password ?? '').replace(/\s+/g, '');     // app passwords are shown with spaces
         if (!email) throw bad('Enter the full email address of the inbox.');
         if (!password) throw bad('Paste the app password.');

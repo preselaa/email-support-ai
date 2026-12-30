@@ -51,7 +51,7 @@ window.Auth = (() => {
     }
     const me = await B.whoami();
     if (!me.stores.length && me.email_confirmed === false) return show('noaccess', `<p class="muted">The address <b>${esc(me.email)}</b> has not been confirmed yet. Open the email from Supabase and click its link, then press the button.</p>`);
-    if (!me.stores.length) return show('noaccess', `<p class="muted">You are logged in as <b>${esc(me.email)}</b>, but this address has not been invited to any store. Ask the store owner to invite exactly this address.</p>`);
+    if (!me.stores.length) return show('noaccess', `<p class="muted">You are logged in as <b>${esc(me.email)}</b>, but this address has not been invited to any store. Ask the store owner to invite exactly this address.</p><p class="muted">Are you the owner? Then the owner's email is not set to this address yet. See SETUP.md, step 3.</p>`);
     hide(); onDone(me);
   }
 

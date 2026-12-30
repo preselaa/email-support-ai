@@ -2,19 +2,19 @@
 
 Only you can do these. The clicks are in [SETUP.md](SETUP.md).
 
-## Before anything else
+## Already done for you (Dec 30, 2026)
 
-- [ ] **Find the Supabase login** that has the project starting with `hlhnbdgstbrhlhojadsy`. It is not in the account linked to Claude. Not there any more? Make a new one called `support ai`.
-- [ ] **Run the two database files** (step 1). Until then the old test mode may still let strangers read that database.
-- [ ] **Merge the new code** into `main` on GitHub, when you are happy with it.
+- [x] The Supabase project **AI Customer Support** was asleep. That was the "NetworkError". It is awake again.
+- [x] The database is upgraded. Strangers can't read it any more.
+- [x] The server part is online (4 programs) and the every-minute check runs.
+- [x] The app's secret passwords were made inside the database. You never type them.
+- [x] The new app is on `main`, so https://preselaa.github.io/email-support-ai/ shows it.
 
-## Set it up
+## Do these now. About 5 minutes
 
-- [ ] Turn off sign-ups, **then** make your login (step 2). In that order.
-- [ ] Add the 4 secrets (step 3).
-- [ ] Put the server part online (step 4).
-- [ ] Start the every-minute check (step 5).
-- [ ] Turn on GitHub Pages and log in (step 6).
+- [ ] In Supabase: **turn off sign-ups, then make your login**, then set the app's address (SETUP.md, step 2). In that order.
+- [ ] **Say who the owner is** (SETUP.md, step 3): one line with your login email. Or tell Claude the email and it does that line for you. An email is not a key, so that is fine in chat.
+- [ ] **Open the app, log in, scan the code** with your phone (step 6).
 
 ## Keys. Paste them only into the app
 
@@ -24,7 +24,7 @@ Only you can do these. The clicks are in [SETUP.md](SETUP.md).
 
 ## Test it for real
 
-None of this could be tested while building. It worked against fake versions only. So please check each one:
+The Supabase side is now tested on your real project. The rest could not be reached while building and only worked against fake versions. So please check each one:
 
 - [ ] A test Gmail with an app password: send 5 pretend emails, approve one, check that it arrives in the same thread.
 - [ ] A real AI draft, on that test inbox.

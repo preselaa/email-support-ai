@@ -10,10 +10,15 @@ declare const Deno: { env: { get(k: string): string | undefined }; serve(h: (r: 
 let stored: Record<string, string> = {};
 const env = settingReader((k) => Deno.env.get(k), () => stored);
 
-let loaded: Promise<void> | null = null;
-/** Reads the settings kept in the database, once per start. If that fails it is tried again on the next request. */
+let loaded: Promise<void> | null = null; let loadedAt = 0;
+/** Reads the settings kept in the database (Vault + app_config). */
 export function ready(): Promise<void> {
-  if (!loaded) loaded = storedSettings(deps().db).then((s) => { stored = s; }).catch((e) => { loaded = null; throw e; });
+  // Read again once a minute, so a change in the database (for example the owner's email) is picked up without redeploying.
+  // A failed or empty read never wipes what we already have: the key that unlocks saved keys must not vanish mid-flight.
+  if (!loaded || Date.now() - loadedAt > 60_000) {
+    loadedAt = Date.now();
+    loaded = storedSettings(deps().db).then((s) => { stored = { ...stored, ...s }; }).catch((e) => { if (!Object.keys(stored).length) loaded = null; throw e; });
+  }
   return loaded;
 }
 
