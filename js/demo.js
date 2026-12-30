@@ -93,12 +93,13 @@ window.DemoBackend = (() => {
       if (stillBlocked(t, text)) err('This reply says something was done, but nothing shows it was done. Do it first, or change the wording.', { blocked: true });
       finish(t, text, text === t.draftOriginal ? 'ai_approved' : 'you_edited'); return { ok: true, unchanged: text === t.draftOriginal };
     }
+    if (p.type === 'check_reply') { const b = stillBlocked(t, p.body || ''); return { ok: true, blocked: b, flags: b ? [{ code: 'claim', level: 'block', text: 'This reply says something was done, but nothing shows it was done. Do it first, or change the wording.' }] : [] }; }
     if (p.type === 'skip') { t.status = 'resolved'; t.resolution = 'skipped'; t.updated = new Date(); ev('draft', 'Skipped by you', 'No reply was sent', t.id); return { ok: true }; }
-    if (p.type === 'redraft') { t.status = 'pending'; return { ok: true }; }
+    if (p.type === 'redraft') { t.status = 'pending'; return { ok: true, drafted: true, note: null }; }
     if (p.type === 'action_preview') return { ok: true, customer_email: t.customer.email, suggested: t.suggestedAction, order: t.facts.order, reign: { connected: true, sandbox: true, error: null }, shopify: { connected: true }, membership: t.facts.membership, actions: actions.filter((a) => a.customer_id === t.customer.id) };
     const add = (type, extra) => { const a = { id: uid(), ticket_id: t.id, customer_id: t.customer.id, type, status: 'done', created_at: new Date().toISOString(), confirmed_at: new Date().toISOString(), ...extra }; actions.unshift(a); return a; };
     if (p.type === 'refund') { const c = t.facts.membership.charges.find((x) => x.orderId === p.reign_order_id); if (!c) err('That charge does not belong to this customer.'); if (p.amount_cents > c.refundable) err(`The most that can still be refunded on this charge is $${(c.refundable / 100).toFixed(2)}.`);
-      if (actions.some((a) => a.target_key === 'refund:' + c.orderId)) return { ok: true, already: true, status: 'done', message: 'This was already done.' };
+      const last = actions.find((a) => a.target_key === 'refund:' + c.orderId); if (last && last.id !== p.again_after) return { ok: true, already: true, status: 'done', message: 'This was already done.', action: last, refundable: c.refundable };
       c.refundable -= p.amount_cents; c.refunded = { amount: (c.refunded?.amount || 0) + p.amount_cents, currency: 'USD' };
       const a = add('refund', { target_key: 'refund:' + c.orderId, amount_cents: p.amount_cents, currency: 'USD', provider_ref: 'rfd_demo', note: `$${(p.amount_cents / 100).toFixed(2)} refunded (DEMO: no real money moved).` }); unblock(a); ev('action', `Refunded $${(p.amount_cents / 100).toFixed(2)} (demo)`, t.customer.name, t.id); return { ok: true, status: 'done', message: a.note, action: a }; }
     if (p.type === 'cancel_membership') { const m = t.facts.membership.memberships.find((x) => x.id === p.subscription_id); if (!m) err('Pick which membership to cancel.'); if (m.status === 'canceled') return { ok: true, already: true, status: 'done', message: 'This was already done.' }; m.status = 'canceled';
@@ -131,7 +132,7 @@ window.DemoBackend = (() => {
         o.reply = `Hi there,\n\nGreat news, your order #${o.order} is on its way! Track it here: https://track.demo-store.example/${o.order}\n\nDemo Store Support`; o.status = 'pending';
         const t = norm(o); t.source = 'paste'; tickets.unshift(t); return { ok: true, ticket_id: t.id, customer_email: email, note: null }; }
       case 'delete_customer': tickets = tickets.filter((t) => t.customer.id !== p.customer_id); return { ok: true, note: 'Deleted (demo).' };
-      case 'test': return { ok: true, results: [{ service: p.service || 'mail', ok: true, detail: 'Works (demo).' }] };
+      case 'test': return { ok: true, results: p.service === 'all' ? ['shopify', 'reign', 'ai'].map((x) => ({ service: x, ok: true, detail: 'Works (demo).' })) : [{ service: p.service || 'mail', ok: true, detail: 'Works (demo).' }] };
       default: err('This needs the real app. In the demo nothing is connected to real services.');
     }
   };

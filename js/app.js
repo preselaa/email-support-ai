@@ -60,14 +60,14 @@
     $('#aiStatusSub').textContent = 'Loading ' + st.name + '…';
     try {
       const d = await B.load(st.id); if (my !== loadSeq) return;
-      S.data = d; S.tickets = d.tickets; S.more = d.more; S.cats = d.playbook; S.feed = d.events.slice();
+      S.data = d; S.tickets = d.tickets; S.more = d.more; S.oldest = d.oldest; S.cats = d.playbook; S.feed = d.events.slice();
       setPausedUI(!!st.paused);
       B.subscribe(st.id, onEvent);
       $('#aiStatusSub').textContent = (demo ? 'Demo · ' : 'Live · ') + st.name;
     } catch (e) { console.error(e); $('#aiStatusSub').textContent = 'Could not load'; fail(e); S.data = null; S.tickets = []; }
     render();
   }
-  async function reload(quiet) { if (!S.store) return; try { const d = await B.load(S.store.id); const keep = S.tickets.filter((t) => !d.tickets.some((x) => x.id === t.id) && t.updated < (d.tickets[d.tickets.length - 1]?.updated ?? 0)); S.data = d; S.tickets = [...d.tickets, ...keep]; S.cats = d.playbook; S.feed = d.events.slice(); if (!quiet) render(); else updateBadges(); } catch (e) { if (!quiet) fail(e); } }
+  async function reload(quiet) { if (!S.store) return; try { const d = await B.load(S.store.id); const got = new Set(d.tickets.map((x) => x.id)), keep = S.tickets.filter((t) => !got.has(t.id) && t.updated < new Date(d.oldest || 0) && ['resolved', 'skipped'].includes(t.status)); S.data = d; S.tickets = [...d.tickets, ...keep]; S.cats = d.playbook; S.feed = d.events.slice(); if (!quiet) render(); else updateBadges(); } catch (e) { if (!quiet) fail(e); } }
   async function refreshTicket(id) { const t = await B.ticket(id); if (!t) return; const i = S.tickets.findIndex((x) => x.id === id); if (i >= 0) S.tickets[i] = t; else S.tickets.unshift(t); return t; }
   let eventTimer = null;
   async function onEvent(e) {
@@ -97,15 +97,27 @@
   }
 
   // ---------------- Sending, skipping ----------------
+  // a newer email came in since this was on the screen: show it, so the next try answers the right one
+  async function newer(e, t) { if (e.info?.newer) { await refreshTicket(t.id).catch(() => {}); render(); } throw e; }
+  // Copying is how a pasted email gets answered, so the reply is checked first, exactly like before a send.
+  async function copyReply(t, text) {
+    if (t.source !== 'paste') return copy(text, 'the reply');
+    try {
+      const r = await B.act({ type: 'check_reply', ticket_id: t.id, body: text });
+      if (r.blocked) return modal({ title: 'Not copied yet', body: (r.flags.find((f) => f.level === 'block') || {}).text || 'This reply says something that did not happen.', icon: 'octagon-alert', tone: 'red', confirm: 'OK', cancel: '' });
+      if (!(await copy(text, 'the reply')) && (await modal({ title: 'Checked. Copy it now?', icon: 'copy', confirm: 'Copy reply' }))) copy(text, 'the reply');
+    } catch (e) { fail(e); }
+  }
   async function sendTicket(t, text, opts = {}) {
-    const r = await B.act({ type: t.source === 'paste' ? 'mark_sent' : 'send_reply', ticket_id: t.id, body: text, teach: !!opts.teach });
+    const r = await B.act({ type: t.source === 'paste' ? 'mark_sent' : 'send_reply', ticket_id: t.id, body: text, teach: !!opts.teach, for_message: t.lastInId || undefined }).catch((e) => newer(e, t));
     await refreshTicket(t.id); if (demo) await reload(true);
     toast(r.already ? 'That reply was already sent. Nothing was sent twice.' : t.source === 'paste' ? 'Marked as sent' : `Email sent to ${t.customer.first}`, '', 'send'); updateBadges();
   }
   async function skipTicket(t) {
     if (!(await modal({ title: 'Skip this email?', body: 'No reply will be sent. It is counted as skipped, not as answered.', icon: 'x-circle', tone: 'red', confirm: 'Skip email' }))) return false;
-    await B.act({ type: 'skip', ticket_id: t.id }); await refreshTicket(t.id); if (demo) await reload(true); toast('Skipped. No email was sent.', '', 'ban'); updateBadges(); return true;
+    await B.act({ type: 'skip', ticket_id: t.id, for_message: t.lastInId || undefined }).catch((e) => newer(e, t)); await refreshTicket(t.id); if (demo) await reload(true); toast('Skipped. No email was sent.', '', 'ban'); updateBadges(); return true;
   }
+  async function redraft(id) { const r = await B.act({ type: 'redraft', ticket_id: id }); if (r.drafted === false) toast(r.note || 'No draft could be written.', 'red', 'alert-triangle'); else toast('New draft written', '', 'sparkles'); return r; }
   // two taps to approve: the first tap arms the button, the second one sends
   function armThenSend(btn, fn) {
     if (btn.dataset.armed) { clearTimeout(+btn.dataset.armed); delete btn.dataset.armed; btn.disabled = true; return fn().catch(fail).finally(() => { btn.disabled = false; }); }
@@ -129,7 +141,7 @@
         ${blockedNow ? `<button class="btn amber" data-do="open"><i data-lucide="hand"></i>Open to do the action first</button>` : `<button class="btn ghost" data-do="open"><i data-lucide="maximize-2"></i>Open thread</button>`}
         <button class="btn red" data-do="skip"><i data-lucide="x"></i>Skip</button></div></div>`;
   }
-  const TODO_LABEL = { refund: 'Refund', cancel_vip: 'Cancel membership', replacement: 'Send replacement', update_address: 'Change address', refund_last_charge: 'Refund last charge', other: 'Manual step' };
+  const TODO_LABEL = { refund: 'Refund', cancel_vip: 'Cancel membership', replacement: 'Send replacement', update_address: 'Change address', refund_last_charge: 'Refund last charge', cancel_order: 'Cancel the order in Shopify', other: 'Manual step' };
   function todoRow(a) {
     const t = S.tickets.find((x) => x.id === a.ticket_id), unsure = a.status === 'unknown';
     return `<div class="todo ${unsure ? 'unsure' : ''}" data-action="${esc(a.id)}"><div class="todo-ic"><i data-lucide="${unsure ? 'circle-help' : 'square'}"></i></div>
@@ -154,7 +166,7 @@
       sec('Urgent', 'siren', n.urgent.map(draftCard).join('')),
       sec('Drafts to approve', 'file-pen-line', n.drafts.map(draftCard).join('')),
       sec('To-dos', 'list-todo', (d.unsure || []).map(unsureSendRow).join('') + (d.todos || []).map(todoRow).join('')),
-      sec('Stuck', 'alert-triangle', stuckJobs.map((j) => { const t = S.tickets.find((x) => x.id === j.ticket_id); return `<div class="todo unsure"><div class="todo-ic"><i data-lucide="alert-triangle"></i></div><div style="flex:1;min-width:0"><b>${esc(t ? t.customer.name + ' · ' + t.subject : 'An email')}</b><p class="muted">The draft could not be written after ${j.attempts} tries. ${esc(j.last_error || '')}</p></div><div class="row gap"><button class="btn amber sm" data-redraft="${esc(j.ticket_id)}">Try again</button><button class="btn ghost sm" data-open="${esc(j.ticket_id)}">Open</button></div></div>`; }).join('')
+      sec('Stuck', 'alert-triangle', (stuckJobs.length > 1 ? `<button class="btn amber sm" data-retryall="1" style="margin-bottom:8px"><i data-lucide="refresh-cw"></i>Try all ${stuckJobs.length} again</button>` : '') + stuckJobs.map((j) => { const t = S.tickets.find((x) => x.id === j.ticket_id); return `<div class="todo unsure"><div class="todo-ic"><i data-lucide="alert-triangle"></i></div><div style="flex:1;min-width:0"><b>${esc(t ? t.customer.name + ' · ' + t.subject : 'An email')}</b><p class="muted">The draft could not be written after ${j.attempts} tries. ${esc(j.last_error || '')}</p></div><div class="row gap"><button class="btn amber sm" data-redraft="${esc(j.ticket_id)}">Try again</button><button class="btn ghost sm" data-open="${esc(j.ticket_id)}">Open</button></div></div>`; }).join('')
         + working.map((t) => `<div class="todo"><div class="todo-ic"><i data-lucide="loader"></i></div><div style="flex:1;min-width:0"><b>${esc(t.customer.name)} · ${esc(t.subject)}</b><p class="muted">Saved ${ago(t.updated)}, still being worked on.</p></div><button class="btn ghost sm" data-open="${esc(t.id)}">Open</button></div>`).join('')),
     ].join('') || `<div class="empty" style="padding:50px"><i data-lucide="party-popper"></i><p><b>All caught up.</b></p><p class="muted">${S.tickets.length ? 'Nothing needs you right now. New emails will show up here on their own.' : (S.status?.connections?.length || demo ? 'No emails yet. When a customer writes, their email and a draft reply appear here.' : 'No emails yet. Connect an inbox, or use Paste an Email to try it now.')}</p>${!S.tickets.length && !demo ? '<div class="row gap" style="justify-content:center;margin-top:12px"><button class="btn" data-goto="checklist">Open the setup checklist</button><button class="btn ghost" data-goto="paste">Paste an email</button></div>' : ''}</div>`;
     S.focus = Math.min(S.focus, Math.max(0, $$('#needsList .approval').length - 1)); markFocus(false); icons();
@@ -163,14 +175,15 @@
   function markFocus(scroll = true) { cards().forEach((c, i) => c.classList.toggle('focus', i === S.focus)); if (scroll) cards()[S.focus]?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
   $('#needsList').addEventListener('click', async (e) => {
     const open = e.target.closest('[data-open]'); if (open) { S.sel = open.dataset.open; inboxF.status = 'all'; return go('inbox'); }
-    const rd = e.target.closest('[data-redraft]'); if (rd) { rd.disabled = true; return B.act({ type: 'redraft', ticket_id: rd.dataset.redraft }).then(() => reload()).then(() => toast('Trying again', '', 'refresh-cw')).catch(fail); }
+    const rd = e.target.closest('[data-redraft]'); if (rd) { rd.disabled = true; return redraft(rd.dataset.redraft).then(() => reload()).catch(fail); }
+    const all = e.target.closest('[data-retryall]'); if (all) { all.disabled = true; return B.admin({ action: 'retry_stuck', store_id: S.store.id }).then((r) => { toast(`${r.retried} email${r.retried === 1 ? '' : 's'} back in line, ${r.jobs?.done ?? 0} drafted so far.`, '', 'refresh-cw'); return reload(); }).catch(fail); }
     const ab = e.target.closest('[data-act]'); if (ab) { const id = ab.closest('[data-action]').dataset.action; ab.disabled = true; return B.act({ type: ab.dataset.act, action_id: id }).then((r) => { toast(r.message || (r.status === 'done_manual' ? 'Ticked off' : 'Checked'), r.ok === false ? 'red' : '', 'check'); return reload(); }).catch(fail).finally(() => (ab.disabled = false)); }
     const ob = e.target.closest('[data-ob]'); if (ob) { const id = ob.closest('[data-outbox]').dataset.outbox; ob.disabled = true; return B.act({ type: 'outbox_resolve', outbox_id: id, choice: ob.dataset.ob }).then(() => { toast(ob.dataset.ob === 'sent' ? 'Recorded as sent' : 'Sent again', '', 'send'); return reload(); }).catch(fail); }
     const b = e.target.closest('[data-do]'); if (!b) { const c = e.target.closest('.approval'); if (c) { S.focus = cards().indexOf(c); markFocus(false); } return; }
     const card = b.closest('.approval'), t = S.tickets.find((x) => x.id === card.dataset.id); if (!t) return;
     const text = $('.reply-edit', card)?.value ?? t.draft;
     if (b.dataset.do === 'open') { S.sel = t.id; inboxF.status = 'all'; return go('inbox'); }
-    if (b.dataset.do === 'copy') return copy(text, 'the reply');
+    if (b.dataset.do === 'copy') return copyReply(t, text);
     if (b.dataset.do === 'skip') return skipTicket(t).then((ok) => ok && renderNeeds()).catch(fail);
     if (b.dataset.do === 'send') armThenSend(b, () => sendTicket(t, text).then(renderNeeds));
   });
@@ -181,6 +194,7 @@
     $('#approveAll').disabled = true;
     try {
       const r = await B.act({ type: 'approve_all', store_id: S.store.id }); await reload();
+      if (r.left) toast(`${r.left} more ${r.left === 1 ? 'draft is' : 'drafts are'} still waiting. Press the button again to go on.`, '', 'info');
       if (r.failed.length || r.held.length) await modal({ title: `${r.sent} sent · ${r.failed.length} failed · ${r.held.length} held back`, icon: r.failed.length ? 'alert-triangle' : 'check-check', tone: r.failed.length ? 'red' : 'amber', confirm: 'OK', cancel: '', wide: true,
         html: `<div class="modal-details">${[...r.failed.map((x) => ['Failed', x]), ...r.held.map((x) => ['Held back', x])].map(([k, x]) => `<div><span>${k}: ${esc(x.who)}</span><b>${esc(x.why)}</b></div>`).join('')}</div><p class="muted">Failed and held-back drafts are still under Needs You.</p>` });
       else toast(`${r.sent} email${r.sent === 1 ? '' : 's'} sent`, '', 'send');
@@ -218,8 +232,9 @@
       ${note ? `<div class="action-box"><i data-lucide="info"></i><div>${esc(note)}</div></div>` : ''}${factsPanel(t)}${flagList(t.flags)}
       ${t.draft ? `<div class="reply-box"><div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> Reply. Edit it if needed, then copy it into your inbox.</div><textarea rows="9" class="reply-edit" id="pasteReply">${esc(t.draft)}</textarea>
         <div class="approval-actions"><button class="btn green" id="pasteCopy"><i data-lucide="copy"></i>Copy reply</button>${isBlocked(t) ? '' : '<button class="btn ghost" id="pasteSent"><i data-lucide="check"></i>I sent it</button>'}<button class="btn ghost" id="pasteOpen"><i data-lucide="maximize-2"></i>Open thread</button></div></div>` : `<button class="btn ghost" id="pasteOpen"><i data-lucide="maximize-2"></i>Open thread</button>`}`;
-    if ($('#pasteCopy')) $('#pasteCopy').onclick = () => copy($('#pasteReply').value, 'the reply');
-    if ($('#pasteSent')) $('#pasteSent').onclick = () => sendTicket(t, $('#pasteReply').value).then(() => { $('#pasteSent').remove(); }).catch(fail);
+    if ($('[data-link-order]', el)) $('[data-link-order]', el).onclick = () => linkOrder(t, () => renderPasteResult(S.tickets.find((x) => x.id === t.id) || t));
+    if ($('#pasteCopy')) $('#pasteCopy').onclick = () => copyReply(t, $('#pasteReply').value);
+    if ($('#pasteSent')) $('#pasteSent').onclick = () => sendTicket(t, $('#pasteReply').value).then(() => { $('#pasteSent')?.remove(); }).catch(fail);
     $('#pasteOpen').onclick = () => { S.sel = t.id; inboxF.status = 'all'; go('inbox'); };
     icons();
   }
@@ -229,13 +244,20 @@
     const f = t.facts || {}, o = t.orderVerified ? f.order : null, m = f.membership, past = f.pastActions || [];
     const row = (l, v) => `<div class="ctx"><div class="ctx-l">${l}</div><div class="ctx-v">${v}</div></div>`;
     const orderHtml = o ? row('<i data-lucide="shopping-bag"></i>Order', `${esc(o.name)} · $${esc(o.total)}`) + row('<i data-lucide="package"></i>Item', esc(o.product)) + row('<i data-lucide="truck"></i>Status', `${esc(String(o.fulfillment || '').toLowerCase().replace(/_/g, ' '))}${o.trackingUrl && /^https?:\/\//.test(o.trackingUrl) ? ` · <a class="link" href="${esc(o.trackingUrl)}" target="_blank" rel="noopener noreferrer">tracking</a>` : ''}`) + row('<i data-lucide="map-pin"></i>Ships to', esc(o.address || '—'))
-      : row('<i data-lucide="search-x"></i>Order', f.orderMismatch ? 'They gave an order number that belongs to a different email address. Nothing about it is shared.' : 'No order found for this email address.');
+      : row('<i data-lucide="search-x"></i>Order', f.orderMismatch ? 'They gave an order number that belongs to a different email address. Nothing about it is shared.' : 'No order found for this email address.') + (owner() && t.status !== 'resolved' && t.customer.email && !demo ? '<button class="btn ghost sm" data-link-order="1"><i data-lucide="link"></i>Link an order…</button>' : '');
     const subs = m?.memberships || [];
     const memHtml = m ? row('<i data-lucide="crown"></i>Membership', subs.length ? subs.map((s) => `${esc(s.status || '?')}${s.price ? ' · ' + usd(s.price.amount) : ''}${s.status === 'active' && s.nextBillingAt ? ' · next charge ' + esc(fmtDate(s.nextBillingAt)) : ''}`).join('<br>') : 'None')
       + row('<i data-lucide="receipt"></i>Charges', (m.charges || []).slice(0, 4).map((c) => `${esc(fmtDate(c.createdAt))} · ${c.total ? usd(c.total.amount) : '—'}${c.refunded ? ` <span class="tag green">refunded ${usd(c.refunded.amount)}</span>` : ''}${c.chargedBack ? ' <span class="tag red">disputed</span>' : ''}`).join('<br>') || 'None')
       : '';
     const pastHtml = past.length ? row('<i data-lucide="history"></i>Done before', past.map((a) => `${esc(TODO_LABEL[a.type] || a.type)}${a.amountCents ? ' ' + usd(a.amountCents) : ''} · ${esc(fmtDate(a.at))}`).join('<br>')) : '';
     return `<div class="context-box facts">${row('<i data-lucide="user"></i>Customer', `${esc(t.customer.name)}<br><span class="muted">${esc(t.customer.email)}</span>`)}${orderHtml}${memHtml}${pastHtml}</div>`;
+  }
+
+  // They bought with a different address than they write from. The owner can vouch for the order by hand.
+  async function linkOrder(t, rerender) {
+    const v = await formModal({ title: 'Link an order', icon: 'link', confirm: 'Link it', intro: `Only do this when you are sure the person writing from <b>${esc(t.customer.email)}</b> may know about this order. The reply can then use its items, tracking and address.`, fields: [{ key: 'n', label: 'Order number', plain: 'The order number', placeholder: '#48213', required: true }] });
+    if (!v) return;
+    try { const r = await B.admin({ action: 'link_order', store_id: S.store.id, ticket_id: t.id, order_number: v.n }); toast(`Linked ${r.order.name} (bought with ${r.order.email || 'no email'}). Writing a new draft…`, '', 'link'); await redraft(t.id); await refreshTicket(t.id); rerender(); } catch (e) { fail(e); }
   }
 
   // ---------------- Inbox ----------------
@@ -278,7 +300,7 @@
       || `<li class="empty" style="padding:26px"><i data-lucide="inbox"></i><p>${S.tickets.length ? 'No threads match. Clear the search or change the filters.' : 'No emails yet. Connect an inbox on the Connect page, or try Paste an Email.'}</p></li>`;
     $$('#ticketList .ticket').forEach((el) => (el.onclick = () => { S.sel = el.dataset.id; renderInbox(); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' }); }));
     $('#inboxOlder').innerHTML = S.more ? '<button class="btn ghost sm" id="olderBtn" style="width:100%;justify-content:center;margin-top:8px"><i data-lucide="history"></i>Load older emails</button>' : '';
-    if (S.more) $('#olderBtn').onclick = async () => { const oldest = S.tickets.reduce((m, t) => (t.updated < m ? t.updated : m), new Date()); try { const r = await B.loadOlder(S.store.id, oldest.toISOString()); const have = new Set(S.tickets.map((t) => t.id)); S.tickets.push(...r.tickets.filter((t) => !have.has(t.id))); S.more = r.more; renderInbox(); } catch (e) { fail(e); } };
+    if (S.more) $('#olderBtn').onclick = async () => { try { const r = await B.loadOlder(S.store.id, S.oldest); const have = new Set(S.tickets.map((t) => t.id)); if (r.tickets.length) S.oldest = r.tickets[r.tickets.length - 1].updated.toISOString(); S.tickets.push(...r.tickets.filter((t) => !have.has(t.id))); S.more = r.more; renderInbox(); } catch (e) { fail(e); } };
     const t = pool.find((x) => x.id === S.sel);
     showDetail($('#ticketDetail'), t, renderInbox);
     icons();
@@ -318,12 +340,13 @@
     $$('[data-thread-toggle]', root).forEach((b) => (b.onclick = () => { openThreads.has(t.id) ? openThreads.delete(t.id) : openThreads.add(t.id); rerender(); }));
     $$('[data-att]', root).forEach((b) => (b.onclick = () => openAttachment(b)));
     if ($('#loadActions', root)) { $('#loadActions', root).onclick = () => loadActions(t, rerender); if (t.suggestedAction || blockedNow || (S.data?.todos || []).some((a) => a.ticket_id === t.id)) loadActions(t, rerender); }
-    if ($('#unskip', root)) $('#unskip', root).onclick = () => B.act({ type: 'redraft', ticket_id: t.id }).then(() => refreshTicket(t.id)).then(rerender).catch(fail);
+    if ($('[data-link-order]', root)) $('[data-link-order]', root).onclick = () => linkOrder(S.tickets.find((x) => x.id === t.id) || t, rerender);
+    if ($('#unskip', root)) $('#unskip', root).onclick = () => redraft(t.id).then(() => refreshTicket(t.id)).then(rerender).catch(fail);
     $$('[data-d]', root).forEach((b) => (b.onclick = () => {
       const text = $('#detailReply', root).value;
-      if (b.dataset.d === 'copy') return copy(text, 'the reply');
+      if (b.dataset.d === 'copy') return copyReply(t, text);
       if (b.dataset.d === 'skip') return skipTicket(t).then((ok) => ok && rerender()).catch(fail);
-      if (b.dataset.d === 'redraft') { b.disabled = true; return B.act({ type: 'redraft', ticket_id: t.id }).then(() => refreshTicket(t.id)).then(() => { toast('New draft written', '', 'sparkles'); rerender(); }).catch(fail).finally(() => (b.disabled = false)); }
+      if (b.dataset.d === 'redraft') { b.disabled = true; return redraft(t.id).then(() => refreshTicket(t.id)).then(rerender).catch(fail).finally(() => (b.disabled = false)); }
       if (b.dataset.d === 'send') armThenSend(b, () => sendTicket(t, text).then(rerender));
     }));
     // photos: the first few images are shown right away
@@ -347,14 +370,14 @@
     box.innerHTML = '<p class="muted"><i data-lucide="loader" class="ic"></i> Reading charges and memberships…</p>'; icons();
     let p; try { p = await B.act({ type: 'action_preview', ticket_id: t.id }); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
     const m = p.membership, can = owner();
-    const subs = (m?.memberships || []).map((s) => `<div class="act-row"><div><b>Membership</b> <span class="tag ${s.status === 'active' ? 'amber' : ''}">${esc(s.status || '?')}</span><p class="muted">${s.price ? usd(s.price.amount) : ''}${s.billingFrequency ? ' every ' + esc(s.billingFrequency) : ''}${s.status === 'active' && s.nextBillingAt ? ' · next charge ' + esc(fmtDate(s.nextBillingAt)) : ''}</p></div>${s.status !== 'canceled' && can ? `<button class="btn amber sm" data-cancel="${esc(s.id)}"><i data-lucide="crown"></i>Cancel</button>` : ''}</div>`).join('');
+    const subs = (m?.memberships || []).map((s) => `<div class="act-row"><div><b>Membership</b> <span class="tag ${s.status === 'active' ? 'amber' : ''}">${esc(s.status || '?')}</span><p class="muted">${s.price ? usd(s.price.amount) : ''}${s.billingFrequency ? ' every ' + esc(s.billingFrequency) : ''}${s.status === 'active' && s.nextBillingAt ? ' · next charge ' + esc(fmtDate(s.nextBillingAt)) : ''}</p></div>${!['canceled', 'never_enrolled', 'never_approved'].includes(s.status) && can ? `<button class="btn amber sm" data-cancel="${esc(s.id)}"><i data-lucide="crown"></i>Cancel</button>` : ''}</div>`).join('');
     const charges = (m?.charges || []).slice(0, 8).map((c) => `<div class="act-row"><div><b>${c.total ? usd(c.total.amount) : '—'}</b> <span class="muted">${esc(fmtDate(c.createdAt))}${c.isMembership ? ' · membership' : ''}${c.shopifyOrderNumber ? ' · order #' + esc(c.shopifyOrderNumber) : ''}</span><p class="muted">${c.chargedBack ? 'Disputed with the bank. Do not refund.' : c.refunded ? `Already refunded ${usd(c.refunded.amount)} · ${usd(c.refundable)} left` : 'Nothing refunded yet'}</p></div>${c.refundable > 0 && can ? `<button class="btn amber sm" data-refund="${esc(c.orderId)}" data-max="${Number(c.refundable)}"><i data-lucide="badge-dollar-sign"></i>Refund…</button>` : ''}</div>`).join('');
     const hist = (p.actions || []).map((a) => { const s = ACT_STATUS[a.status] || ['', 'circle', a.status]; return `<div class="act-row hist" data-action="${esc(a.id)}"><div><span class="tag ${s[0]}"><i data-lucide="${s[1]}"></i>${s[2]}</span> <b>${esc(TODO_LABEL[a.type] || a.type)}${a.amount_cents ? ' ' + usd(a.amount_cents) : ''}</b><p class="muted">${esc(a.note || '')}${a.provider_ref ? ` <span class="proof">Proof: ${esc(a.provider_ref)}</span>` : ''}</p></div>
       <div class="row gap">${can && a.status === 'unknown' ? '<button class="btn amber sm" data-a="check">Check</button>' : ''}${can && ['unknown', 'failed'].includes(a.status) && a.can_retry ? '<button class="btn ghost sm" data-a="retry">Try again (safe)</button>' : ''}${can && ['todo', 'unknown'].includes(a.status) ? '<button class="btn green sm" data-a="tick">Tick off</button>' : ''}${can && ['todo', 'unknown'].includes(a.status) ? '<button class="btn ghost sm" data-a="dismiss">Dismiss</button>' : ''}</div></div>`; }).join('');
     box.innerHTML = `<h3 class="sec"><i data-lucide="hand"></i>Actions</h3><p class="muted">Nothing here runs unless you click.${p.reign.sandbox ? ' <b>Reign SANDBOX: no real money.</b>' : ''}</p>
       ${!p.reign.connected ? '<div class="action-box"><i data-lucide="plug-zap"></i><div>Reign is not connected, so refunds and cancels are done by hand inside Reign. Add a to-do here and tick it off when done.</div></div>' : p.reign.error ? `<div class="action-box"><i data-lucide="alert-triangle"></i><div>${esc(p.reign.error)}</div></div>` : !m ? '<p class="muted">Reign has no customer with this email address.</p>' : ''}
       ${subs}${charges}
-      ${can ? `<div class="row gap" style="flex-wrap:wrap;margin-top:8px">${!p.reign.connected ? '<button class="btn ghost sm" data-todo="refund">+ To-do: refund in Reign</button><button class="btn ghost sm" data-todo="cancel_vip">+ To-do: cancel in Reign</button>' : ''}<button class="btn ghost sm" data-todo="replacement">+ To-do: send replacement</button>${p.order ? '<button class="btn ghost sm" data-address="1">Change address…</button>' : ''}</div>` : '<p class="muted">Only the store owner can refund, cancel or change orders.</p>'}
+      ${can ? `<div class="row gap" style="flex-wrap:wrap;margin-top:8px">${!p.reign.connected ? '<button class="btn ghost sm" data-todo="refund">+ To-do: refund in Reign</button><button class="btn ghost sm" data-todo="cancel_vip">+ To-do: cancel in Reign</button>' : ''}<button class="btn ghost sm" data-todo="replacement">+ To-do: send replacement</button><button class="btn ghost sm" data-todo="cancel_order">+ To-do: cancel the order in Shopify</button>${p.order ? '<button class="btn ghost sm" data-address="1">Change address…</button>' : ''}</div>` : '<p class="muted">Only the store owner can refund, cancel or change orders.</p>'}
       ${hist ? `<h3 class="sec" style="margin-top:14px"><i data-lucide="history"></i>For this customer</h3>${hist}` : ''}`;
     icons();
     const after = async (r) => { toast(r.message || (r.already ? 'Already done.' : 'Done'), r.ok === false ? 'red' : '', r.ok === false ? 'circle-help' : 'check-circle'); await refreshTicket(t.id); await reload(true); rerender(); };
@@ -364,7 +387,16 @@
       if (!v) return; const cents = Math.round(Number(String(v.amount).replace(/[^0-9.]/g, '')) * 100);
       if (!cents || cents < 1) return toast('Enter an amount above $0.', 'red'); if (cents > max) return toast(`The most that can be refunded is ${usd(max)}.`, 'red');
       if (!(await modal({ title: `Refund ${usd(cents)}?`, body: 'The money goes back to the customer through Reign. This cannot be undone.', icon: 'badge-dollar-sign', tone: 'red', confirm: `Yes, refund ${usd(cents)}`, details: [['Customer', t.customer.name], ['Amount', usd(cents)], ['Through', p.reign.sandbox ? 'Reign SANDBOX (no real money)' : 'Reign (real money)']] }))) return;
-      b.disabled = true; B.act({ type: 'refund', ticket_id: t.id, reign_order_id: b.dataset.refund, amount_cents: cents }).then(after).catch(fail).finally(() => (b.disabled = false));
+      b.disabled = true; const go = (extra = {}) => B.act({ type: 'refund', ticket_id: t.id, reign_order_id: b.dataset.refund, amount_cents: cents, ...extra });
+      try {
+        let r = await go();
+        // part of this charge was refunded before: one more refund has to be a clear choice, never a double click
+        if (r.already && ['done', 'done_manual'].includes(r.status) && r.action && Number(r.refundable) >= cents) {
+          if (!(await modal({ title: 'Refund this charge a second time?', body: `${r.action.amount_cents ? usd(r.action.amount_cents) : 'Something'} was already refunded on this charge on ${fmtDate(r.action.confirmed_at || r.action.created_at)}. This would send another ${usd(cents)}.`, icon: 'badge-dollar-sign', tone: 'red', confirm: `Yes, refund ${usd(cents)} more` }))) return;
+          r = await go({ again_after: r.action.id });
+        }
+        await after(r);
+      } catch (e) { fail(e); } finally { b.disabled = false; }
     }));
     $$('[data-cancel]', box).forEach((b) => (b.onclick = async () => {
       if (!(await modal({ title: 'Cancel this membership?', body: 'It is cancelled in Reign right away, so there are no further charges. Only this one membership is touched.', icon: 'crown', tone: 'red', confirm: 'Yes, cancel it', details: [['Customer', t.customer.name], ['Through', p.reign.sandbox ? 'Reign SANDBOX' : 'Reign']] }))) return;
@@ -389,6 +421,12 @@
   }
   $$('#feedFilters .chip').forEach((c) => (c.onclick = () => { $$('#feedFilters .chip').forEach((x) => x.classList.remove('active')); c.classList.add('active'); feedFilter = c.dataset.f; renderFeed('#liveFeed'); }));
   setInterval(() => { if (S.view === 'live') renderFeed('#liveFeed'); }, 30000);
+  // The live connection can drop without a word (a sleeping laptop, bad wifi). So once a minute the numbers are read again.
+  if (!demo) setInterval(async () => {
+    if (document.hidden || !S.store || !S.data || $('.modal-overlay')) return;
+    const n = needsCounts().total; await reload(true); const more = needsCounts().total - n;
+    if (more > 0 && S.view === 'needs' && !$('#newPill')) { newSince = more; showNewPill(); }
+  }, 60000);
 
   // ---------------- Customers ----------------
   const custF = { q: '', page: 1, size: 10, open: null };
@@ -477,7 +515,7 @@
     const h = st.health || {}, mail = st.connections || [], okMail = mail.filter((c) => c.status === 'active');
     const lastCheck = h.last_mail_check ? Date.now() - new Date(h.last_mail_check) : null;
     return [
-      { ok: true, name: 'Login is on', text: 'Nobody gets in without an invitation, a password and a second code.' },
+      { ok: demo || !!S.me?.mfa_required, name: 'Login is on', text: demo || S.me?.mfa_required ? 'Nobody gets in without an invitation, a password and a second code.' : 'The second code is switched off in the database. Turn it back on before going live: see SETUP.md, "If something goes wrong".' },
       { ok: st.encryption_ready, name: 'Keys are stored encrypted', text: st.encryption_ready ? 'The KEYS_ENCRYPTION_KEY secret is set.' : 'Set the KEYS_ENCRYPTION_KEY secret in Supabase (SETUP.md, step 3).' },
       { ok: st.has.ai, name: 'AI', text: st.has.ai ? (st.has.ai_shared ? 'Using the shared Claude key.' : 'Claude key saved for this store.') : 'Add a Claude API key.', go: 'connect' },
       { ok: st.has.shopify, name: 'Shopify', text: st.has.shopify ? 'Connected: orders, tracking and address changes.' : 'Connect Shopify so orders can be looked up.', go: 'connect' },
@@ -487,10 +525,15 @@
       { ok: !(h.stuck_jobs + h.unsure_sends + h.unsure_actions + h.mail_errors), name: 'Nothing stuck', text: h.stuck_jobs + h.unsure_sends + h.unsure_actions + h.mail_errors ? 'Something needs a look. Open Health.' : 'No stuck emails, unsure sends or unsure actions.', go: 'health' },
     ];
   }
+  const toDo = (list) => list.filter((c) => (!c.ok || c.warn) && !c.skip).length;      // a sandbox key is not "ready to go live"
   async function renderChecklist() {
     const el = $('#checklist'); el.innerHTML = '<p class="muted">Checking…</p>';
     try {
-      const list = checks(await loadStatus(true)), left = list.filter((c) => !c.ok && !c.skip).length;
+      const st = await loadStatus(true), list = checks(st);
+      // a green tick means it works now, not that it worked once: every connected service is asked
+      const names = { shopify: 'Shopify', reign: 'Reign', ai: 'AI' };
+      if (st.has.shopify || st.has.reign || st.has.ai) try { const t = await B.admin({ action: 'test', store_id: S.store.id, service: 'all' }); for (const x of t.results || []) { const c = list.find((y) => y.name === names[x.service]); if (c && c.ok && !x.ok) { c.ok = false; c.warn = false; c.text = x.detail; } } } catch { /* the saved state is still shown */ }
+      const left = toDo(list);
       $('#navChecklist').hidden = !left; $('#navChecklist').textContent = left;
       el.innerHTML = `<div class="action-box ${left ? '' : 'done'}"><i data-lucide="${left ? 'construction' : 'rocket'}"></i><div><b>${left ? `${left} thing${left === 1 ? '' : 's'} left before going live` : 'Everything is green.'}</b>${left ? '' : ' You can go live.'}</div></div>`
         + list.map((c) => `<div class="check ${c.ok ? (c.warn ? 'warn' : 'ok') : c.skip || c.warn ? 'warn' : 'bad'}"><div class="check-ic"><i data-lucide="${c.ok && !c.warn ? 'check' : c.ok || c.skip || c.warn ? 'minus' : 'x'}"></i></div><div style="flex:1"><b>${c.name}</b><p class="muted">${esc(c.text)}</p></div>${!c.ok && c.go ? `<button class="btn sm" data-goto="${c.go}">Fix</button>` : ''}</div>`).join('');
@@ -546,8 +589,7 @@
     $$('[data-svc]', el).forEach((b) => (b.onclick = async () => {
       const k = b.dataset.svc, f = FORMS[k]; const v = await formModal({ ...f, confirm: 'Test & save', intro: 'The key is tested first and only saved if it works. It is stored encrypted and never shown again.' }); if (!v) return;
       try {
-        if (k === 'shopify') { const r = await B.admin({ action: 'save_store', store: { id: S.store.id, shopify_domain: v.shopify_domain } }); Object.assign(S.store, r.store); }
-        const r = await B.admin({ action: 'save_keys', store_id: S.store.id, service: k, secrets: v }); toast(r.detail || 'Saved', '', 'check-circle'); refresh();
+        const r = await B.admin({ action: 'save_keys', store_id: S.store.id, service: k, secrets: v }); if (r.store) Object.assign(S.store, r.store); toast((r.detail || 'Saved') + (r.retried ? ` ${r.retried} stuck email${r.retried === 1 ? ' is' : 's are'} being tried again.` : ''), '', 'check-circle'); refresh();
       } catch (e) { modal({ title: 'Not saved', body: e.message, icon: 'plug-zap', tone: 'red', confirm: 'OK', cancel: '' }); }
     }));
     $$('[data-test]', el).forEach((b) => (b.onclick = () => { b.disabled = true; B.admin({ action: 'test', store_id: S.store.id, service: b.dataset.test }).then((r) => { const x = r.results[0]; toast(x.detail, x.ok ? '' : 'red', x.ok ? 'check-circle' : 'plug-zap'); }).catch(fail).finally(() => (b.disabled = false)); }));
@@ -615,9 +657,9 @@
     const st = S.store, el = $('#settingsBody'), can = owner();
     const f = [['rep_hourly_rate', 'Hourly rate of a support rep ($)', 'Money saved = hours saved × this rate − real AI cost.', 'number'], ['minutes_per_email', 'Minutes a person takes per email', 'Used for hours saved.', 'number'],
       ['ai_monthly_limit_usd', 'Monthly AI limit ($)', 'When reached, drafting stops. Emails keep being saved and wait.', 'number'], ['auto_daily_cap', 'Most auto-sent emails per day', 'A safety cap for auto-send.', 'number'], ['thread_daily_cap', 'Most auto replies per thread per day', 'Stops reply loops.', 'number'],
-      ['retention_days', 'Delete handled emails after (days)', 'Leave blank to keep them. Minimum 7.', 'number'], ['membership_name', 'What the membership is called', 'Used when explaining a charge.', 'text'], ['signature', 'Email signature', 'How replies are signed.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select'],
+      ['retention_days', 'Delete handled emails after (days)', 'Leave blank to keep them. Minimum 7.', 'number'], ['membership_name', 'What the membership is called', 'Used when explaining a charge.', 'text'], ['signature', 'Email signature', 'How replies are signed.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select'], ['timezone', 'Your time zone', 'Decides when "today" starts in the numbers.', 'zone'],
       ['alert_topic', 'Phone alerts: your private topic', 'Install the free "ntfy" app, subscribe to a hard-to-guess topic name (12+ letters and numbers), and type the same name here. Alerts never contain customer details.', 'text']];
-    el.innerHTML = `<div class="card"><div class="card-head"><h3>Limits and wording</h3>${can ? '' : '<span class="tag">Only the owner can change these</span>'}</div><div class="settings">${f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'select' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${['Friendly & short', 'Professional', 'Warm & detailed'].map((o) => `<option ${st[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(st[k] ?? '')}" ${can ? '' : 'disabled'} ${type === 'number' ? 'min="0" step="any"' : ''}>`}${k === 'alert_topic' && can ? ' <button class="btn ghost sm" id="testAlert" style="margin-top:6px">Send a test alert</button>' : ''}</div>`).join('')}</div></div>
+    el.innerHTML = `<div class="card"><div class="card-head"><h3>Limits and wording</h3>${can ? '' : '<span class="tag">Only the owner can change these</span>'}</div><div class="settings">${f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'zone' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${[...new Set([st[k] || 'America/Los_Angeles', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Berlin', 'Australia/Sydney'])].map((o) => `<option value="${esc(o)}" ${st[k] === o ? 'selected' : ''}>${esc(o.replace(/_/g, ' '))}</option>`).join('')}</select>` : type === 'select' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${['Friendly & short', 'Professional', 'Warm & detailed'].map((o) => `<option ${st[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(st[k] ?? '')}" ${can ? '' : 'disabled'} ${type === 'number' ? 'min="0" step="any"' : ''}>`}${k === 'alert_topic' && can ? ' <button class="btn ghost sm" id="testAlert" style="margin-top:6px">Send a test alert</button>' : ''}</div>`).join('')}</div></div>
       <div class="card" style="margin-top:14px"><div class="card-head"><div><h3><i data-lucide="users" class="ic"></i> People</h3><p class="muted">Invite only. Helpers can answer emails. Only owners can refund, cancel, change keys or invite.</p></div>${can ? '<button class="btn sm" id="inviteBtn"><i data-lucide="user-plus"></i>Invite</button>' : ''}</div><div id="people"><p class="muted">Loading…</p></div></div>`;
     $$('#settingsBody [data-k]').forEach((i) => (i.onchange = () => { const v = i.type === 'number' ? (i.value === '' ? null : +i.value) : i.value; B.admin({ action: 'save_settings', store_id: st.id, settings: { [i.dataset.k]: v } }).then((r) => { Object.assign(st, r.store); toast('Saved', '', 'save'); }).catch((e) => { fail(e); i.value = st[i.dataset.k] ?? ''; }); }));
     if ($('#testAlert')) $('#testAlert').onclick = () => B.admin({ action: 'test_alert', store_id: st.id }).then(() => toast('Test alert sent. Check your phone.', '', 'bell-ring')).catch(fail);
@@ -672,7 +714,7 @@
     renderSwitcher();
     const first = (location.hash.match(/^#([a-z]+)/) || [])[1];
     await loadStore(); go(TITLES[first] ? first : 'needs');
-    if (!demo) loadStatus().then((st) => { const left = checks(st).filter((c) => !c.ok && !c.skip).length; $('#navChecklist').hidden = !left; $('#navChecklist').textContent = left; }).catch(() => {});
+    if (!demo) loadStatus().then((st) => { const left = toDo(checks(st)); $('#navChecklist').hidden = !left; $('#navChecklist').textContent = left; }).catch(() => {});
   }
   $('#exitDemo').onclick = () => { sessionStorage.removeItem('psa_demo'); location.reload(); };
   icons();

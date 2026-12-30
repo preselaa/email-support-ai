@@ -108,7 +108,8 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     await db.q(`update outbox set status = 'sent', sent_at = now(), provider_message_id = $2 where id = $1`, [ob.id, providerMessageId]);
     await db.q(`insert into messages (store_id, ticket_id, direction, sent_by, from_email, subject, body, provider_message_id, message_id_header, in_reply_to, unchanged)
       values ($1, $2, 'out', $3, $4, $5, $6, $7, $8, $9, $10)`, [s.id, t.id, i.sentBy, fromEmail, subject, text, providerMessageId && providerMessageId !== messageId ? providerMessageId : `out:${ob.id}`, messageId, last.message_id_header ?? null, unchanged]);
-    // an email that came in while this one was going out keeps the thread open
+    // an email that came in while this one was going out keeps the thread open. (The lock makes a new email that is being saved right now go first or wait.)
+    await db.q('select id from tickets where id = $1 for update', [t.id]);
     const [newest] = await db.q<Any>(`select id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [t.id]);
     await db.q(`update tickets set first_response_sec = coalesce(first_response_sec, greatest(0, extract(epoch from (now() - created_at))::int)) where id = $1`, [t.id]);
     if (newest.id === last.id) await db.q(`update tickets set status = 'resolved', resolution = $2, resolved_at = now(), ai_draft = $3, urgent = false where id = $1`, [t.id, resolution, text]);
@@ -130,12 +131,16 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
 
 /** Skip: no reply goes out. Counted as skipped, never as "resolved by AI" (bug 18). */
 export async function skipTicket(d: Deps, ticketId: string, forMessage?: string | null) {
-  const [last] = await d.db.q<Any>(`select id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [ticketId]);
-  if (forMessage && last && last.id !== forMessage) throw new HttpError(409, 'A newer email from this customer came in. Nothing was skipped. Reload to see it.', { newer: true });
-  const [t] = await d.db.q<Any>(`update tickets set status = 'resolved', resolution = 'skipped', resolved_at = now(), urgent = false where id = $1 and status <> 'skipped' returning *`, [ticketId]);
-  if (!t) throw new HttpError(404, 'Thread not found');
-  if (t.draft_original && t.category) await d.db.q(`insert into draft_reviews (store_id, ticket_id, category, outcome) values ($1, $2, $3, 'skipped')`, [t.store_id, t.id, t.category]);
-  await d.db.q(`update jobs set status = 'done', updated_at = now() where ticket_id = $1 and status in ('queued','waiting','stuck')`, [t.id]);
+  const t = await d.db.tx(async (db) => {
+    await db.q('select id from tickets where id = $1 for update', [ticketId]);
+    const [last] = await db.q<Any>(`select id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [ticketId]);
+    if (forMessage && last && last.id !== forMessage) throw new HttpError(409, 'A newer email from this customer came in. Nothing was skipped. Reload to see it.', { newer: true });
+    const [t] = await db.q<Any>(`update tickets set status = 'resolved', resolution = 'skipped', resolved_at = now(), urgent = false where id = $1 and status <> 'skipped' returning *`, [ticketId]);
+    if (!t) throw new HttpError(404, 'Thread not found');
+    if (t.draft_original && t.category) await db.q(`insert into draft_reviews (store_id, ticket_id, category, outcome) values ($1, $2, $3, 'skipped')`, [t.store_id, t.id, t.category]);
+    await db.q(`update jobs set status = 'done', updated_at = now() where ticket_id = $1 and status in ('queued','waiting','stuck')`, [t.id]);
+    return t;
+  });
   await event(d, t.store_id, t.id, 'draft', 'Skipped by you', 'No reply was sent');
 }
 

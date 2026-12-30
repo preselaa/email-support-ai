@@ -10,6 +10,10 @@ import { makeWorld, connectAll, type World } from './helpers/fakes.ts';
 import { email } from './helpers/fixtures.ts';
 import { pgDb } from '../supabase/functions/_shared/pg.ts';
 import { handleAdmin, handleAction, handleWorker } from '../supabase/functions/_shared/api.ts';
+import { saveEmail } from '../supabase/functions/_shared/ingest.ts';
+import { sendReply, skipTicket } from '../supabase/functions/_shared/send.ts';
+import { tick } from '../supabase/functions/_shared/jobs.ts';
+import { runRefund } from '../supabase/functions/_shared/actions.ts';
 import type { Db } from '../supabase/functions/_shared/types.ts';
 
 const base = process.env.TEST_PG_URL ?? 'postgres://postgres@127.0.0.1:54329/postgres';
@@ -100,4 +104,37 @@ test('real Postgres: migrations, login, inbox reading, drafting, sending, action
   const [cust] = await db.q(`select id from customers where email = 'dana@example.com'`);
   assert.equal((await admin({ action: 'delete_customer', store_id: store, customer_id: cust.id })).status, 200);
   assert.equal((await db.q(`select 1 from messages m join tickets t on t.id = m.ticket_id where t.customer_id = $1`, [cust.id])).length, 0);
+});
+
+test('real Postgres: an email saved at the very moment a reply or a skip is recorded is never lost (60 tries)', async (t) => {
+  if (skip) return t.skip('no Postgres server to test against');
+  await db.q('delete from tickets'); await db.q('delete from customers');
+  const [st] = await db.q('select * from stores where id = $1', [store]);
+  w.ai.reply = () => ({ category: 'product_q', reply: 'Hi, happy to help.' });
+  const real = w.mail.send.bind(w.mail);
+  for (let i = 0; i < 60; i++) {
+    const who = `race${i}@example.com`;
+    const a = await saveEmail(w.deps, st, null, email({ fromEmail: who, messageId: `<r${i}@x>`, providerId: `r${i}` }));
+    await db.q(`update tickets set status = 'pending', ai_draft = 'Hi.', draft_original = 'Hi.' where id = $1`, [a!.ticketId]); await db.q(`update jobs set status = 'done' where message_id = $1`, [a!.messageId]);
+    w.mail.send = async (m) => { const r = await real(m); await new Promise((x) => setTimeout(x, i % 6)); return r; };
+    const next = email({ fromEmail: who, messageId: `<s${i}@x>`, providerId: `s${i}`, inReplyTo: `<r${i}@x>`, references: [`<r${i}@x>`], text: 'one more thing' });
+    const late = new Promise((x) => setTimeout(x, (i * 7) % 11)).then(() => saveEmail(w.deps, st, null, next));
+    await Promise.all([i % 3 ? sendReply(w.deps, { ticketId: a!.ticketId, text: 'Hi.', sentBy: 'human', userId: null }) : skipTicket(w.deps, a!.ticketId, a!.messageId).catch((e) => assert.match(e.message, /newer email/)), late]);
+  }
+  w.mail.send = real;
+  assert.equal((await db.q(`select 1 from tickets where status = 'open'`)).length, 60, 'every thread is open again, because of the newer email');
+  await tick(w.deps, store);
+  assert.equal((await db.q(`select 1 from tickets t where status = 'pending' and draft_for_message = (select id from messages m where m.ticket_id = t.id and direction = 'in' order by created_at desc, id desc limit 1)`)).length, 60, 'and every one got a draft for it');
+});
+
+test('real Postgres: the same email read by five workers at once is saved once; five refund clicks at once refund once', async (t) => {
+  if (skip) return t.skip('no Postgres server to test against');
+  const [st] = await db.q('select * from stores where id = $1', [store]);
+  const e = email({ fromEmail: 'dana@example.com', providerId: 'five', messageId: '<five@x>' });
+  const got = await Promise.allSettled(Array.from({ length: 5 }, () => saveEmail(w.deps, st, null, e)));
+  assert.equal((await db.q(`select 1 from messages where provider_message_id = 'five'`)).length, 1); assert.ok(got.some((x) => x.status === 'fulfilled' && x.value));
+  const [tk] = await db.q(`select ticket_id from messages where provider_message_id = 'five'`), before = w.reign.refundsMade.length;
+  const c = w.reign.customers.find((x) => x.email === 'dana@example.com'), o = w.reign.addOrder(c.id, { total: 5000 });
+  await Promise.all(Array.from({ length: 5 }, () => runRefund(w.deps, { ticketId: tk.ticket_id, reignOrderId: o.id, amountCents: 1000, userId: null })));
+  assert.equal(w.reign.refundsMade.length - before, 1);
 });

@@ -79,7 +79,10 @@ window.U = (() => {
 
   function copy(text, label = 'text') {
     const ok = () => toast(`Copied ${label}`, '', 'copy');
-    (navigator.clipboard?.writeText(text) || Promise.reject()).then(ok).catch(() => { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); ok(); });
+    return (navigator.clipboard?.writeText(text) || Promise.reject()).then(() => { ok(); return true; }).catch(() => {
+      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); let done = false; try { done = document.execCommand('copy'); } catch { /* below */ } ta.remove();
+      if (done) ok(); else toast('Could not copy. Select the text and copy it by hand.', 'red', 'alert-triangle'); return done;
+    });
   }
   const ls = { get(k, d) { try { return JSON.parse(localStorage.getItem('psa_' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('psa_' + k, JSON.stringify(v)); } catch { /* private mode */ } } };
 

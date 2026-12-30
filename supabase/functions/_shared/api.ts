@@ -96,6 +96,7 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
         }
         // "It was sent": record it so the thread and the numbers are right
         await d.db.tx(async (db) => {
+          await db.q('select id from tickets where id = $1 for update', [o.ticket_id]);
           if (!(await db.q(`update outbox set status = 'sent', sent_at = now(), error = 'Confirmed by hand.' where id = $1 and status = 'unknown' returning id`, [o.id])).length) return;
           await db.q(`insert into messages (store_id, ticket_id, direction, sent_by, from_email, subject, body, provider_message_id, message_id_header) values ($1, $2, 'out', $3, null, $4, $5, $6, $7)`, [o.store_id, o.ticket_id, o.sent_by, o.subject, o.body, `out:${o.id}`, o.message_id_header]);
           // a newer email from the customer keeps the thread open
