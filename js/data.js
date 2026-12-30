@@ -89,7 +89,7 @@ window.SUPPORT_DATA = (() => {
       .replaceAll('{answer}', 'Yes, it makes a great gift and ships in 24 hours.').replaceAll('{address}', '123 Main St, Phoenix AZ');
     const o = {
       id: 'T-' + String(ticketSeq++).padStart(4, '0'),
-      customer: { name: `${first} ${last}`, first, email: `${first.toLowerCase()}${Math.floor(Math.random() * 99)}@gmail.com`, color: rand(COLORS) },
+      customer: { name: `${first} ${last}`, first, email: `${first.toLowerCase()}${Math.floor(Math.random() * 99)}@example.com`, color: rand(COLORS) },
       category: cat, subject: rand(SUBJECTS[cat]), body: BODIES[cat], order, product, amount,
       status, confidence: conf, reply, sentiment: cat === 'chargeback' ? 'angry' : Math.random() < .2 ? 'upset' : 'neutral',
       responseSec: 8 + Math.floor(Math.random() * 40),
