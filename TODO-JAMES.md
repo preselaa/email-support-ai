@@ -7,6 +7,8 @@ Only you can do these. The clicks are in [SETUP.md](SETUP.md).
 - [x] The Supabase project **AI Customer Support** was asleep. That was the "NetworkError". It is awake again.
 - [x] The database is upgraded. Strangers can't read it any more.
 - [x] The server part is online (4 programs) and the every-minute check runs.
+- [x] Login fix: after logging in, the app would have said "permission denied for table stores". Fixed before your first login.
+- [x] Supabase's security warnings are fixed, except three that are safe to leave (DECISIONS.md says why). No clicks needed.
 - [x] The app's secret passwords were made inside the database. You never type them.
 - [x] The new app is on `main`, so https://preselaa.github.io/email-support-ai/ shows it.
 

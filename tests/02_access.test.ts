@@ -26,7 +26,7 @@ after(() => db.close());
 const TABLES = ['stores', 'customers', 'tickets', 'messages', 'actions', 'events', 'playbook', 'playbook_examples', 'jobs', 'outbox', 'attachments', 'action_log', 'store_members', 'invites', 'ai_usage'];
 
 test('bug 5 (old schema): a brand new sign-up could read every customer email and change anything', async () => {
-  const old = await makeDb({ migrations: ['001_init.sql'] });
+  const old = await makeDb({ migrations: ['001_init.sql'], oldDefaults: true });
   const sid = await presela(old);
   const [c] = await old.q(`insert into customers (store_id, email) values ($1, 'dana@example.com') returning id`, [sid]);
   await old.q(`insert into tickets (store_id, customer_id, subject) values ($1, $2, 'private')`, [sid, c.id]);

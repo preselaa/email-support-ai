@@ -53,3 +53,22 @@ What was chosen and why. When something was unclear, the safest option won.
 - **Putting the server online.** Supabase's command line needs a personal access token, and that must never go through a chat. So each of the four functions on Supabase is one line that loads the packaged code (`dist/functions/`) from one fixed commit of this repo. A fixed commit can't change, and Supabase copies the code when it is deployed, so GitHub being down later doesn't matter. A test fails if `dist/functions` doesn't match the source.
 - **What was changed on the live Supabase project:** the upgrade files 002 and 003, the extensions `pg_cron` and `pg_net`, the four functions, the every-minute schedule, and the app's address. Nothing was deleted. The old open test mode was closed. No real email, order or membership was touched, and no key was entered.
 - **The old project was not gone, it was asleep.** Free Supabase projects pause after about a week without use. The every-minute check should keep it awake. No plan was bought or upgraded.
+
+## Supabase's security and performance checks (Dec 30, 2026)
+
+Every change below was made on the live project one at a time. After each one, a self-test ran as an owner with the code, an owner without it, a stranger and someone not logged in, and the every-minute check had to come back OK. The self-test always ends in an error on purpose, so nothing it makes is kept.
+
+**Fixed** (`supabase/migrations/004_security_fixes.sql`)
+
+- **Logged-in members could not read `stores`.** Not on Supabase's list. The self-test found it. New Supabase projects don't let logged-in people read a new table unless you say so, and 002 forgot this one table. The first login would have failed with "permission denied for table stores". The tests missed it because the test database used the old Supabase defaults. It now uses the new ones, and one test checks every table the page asks for.
+- **Fixed search_path** on `claim_jobs`, `action_log_locked`, `seed_store_playbook` and `touch_updated_at`.
+- **`is_member` and `mfa_ok` can't be run without logging in.**
+- **The `profiles` rule** looks up the login once, not once per row. Same rule, same result.
+
+**Left alone, on purpose**
+
+- **`is_member` and `mfa_ok` can still be run by people who are logged in.** The read rule on 18 tables asks both, so without them nobody sees anything after login. They only answer "are you in this store?" and "did you use your code?" about the person asking.
+- **`pg_net` stays in `public`.** Postgres can't move it. The only way is to delete it and make it again. That also deletes its two tables (waiting calls and saved answers), and the every-minute check depends on it. Only its name is registered in `public`: all its parts already live in their own `net` area, which the page can't reach. New projects get it in the right place (`supabase/cron.sql`).
+- **`app_config`, `store_credentials` and `store_secrets` have no rules.** That is the lock. Only the server part can read them.
+- **`profiles` and `playbook_templates` stay closed after login.** The page never reads them.
+- **Performance hints (some links without an index, some indexes not used yet).** The database is empty, so nothing has been used yet and nothing is slow. Look again when there are thousands of emails.

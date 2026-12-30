@@ -6,7 +6,7 @@
 --   YOUR-PROJECT-REF = the first part of your Supabase address (https://YOUR-PROJECT-REF.supabase.co)
 -- The worker's secret was already made for you by 003_settings_in_database.sql. You never see or type it.
 create extension if not exists pg_cron;
-create extension if not exists pg_net;
+create extension if not exists pg_net with schema extensions;   -- a new project gets it in the right place. If it is already on, this changes nothing
 
 -- 1. remember which project this is (safe to run again: it updates it)
 do $$

@@ -138,7 +138,7 @@ test('a time zone that does not exist is refused (it would break every number of
 
 // ---------- upgrading the database James already has ----------
 test('upgrade: a database with the old "no login" testing rules and old data is closed, and nothing is lost', async () => {
-  const old = await makeDb({ migrations: ['001_init.sql'] });
+  const old = await makeDb({ migrations: ['001_init.sql'], oldDefaults: true });
   await old.pg.exec(readFileSync(new URL('./samples/old_dev_open_access.sql', import.meta.url), 'utf8'));
   const s = await presela(old), stranger = await addUser(old, 'stranger@example.com');
   await old.q(`insert into customers (id, store_id, email, name) values ('11111111-1111-1111-1111-111111111111', $1, 'dana@example.com', 'Dana')`, [s]);
