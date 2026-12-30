@@ -51,10 +51,6 @@ export async function runJobs(d: Deps, o: { storeId?: string; max?: number; budg
       const final = job.attempts >= job.max_attempts || (e instanceof AIError && !e.retryable);
       if (final) {
         await d.db.q(`update jobs set status = 'stuck', last_error = $2, locked_until = null, updated_at = now() where id = $1`, [job.id, msg]);
-        await d.db.q(`update tickets set status = 'escalated', escalate_reason = $2 where id = $1 and status = 'open'`, [job.ticket_id, 'The AI could not write a draft for this email. It needs you.']);
-        await event(d, job.store_id, job.ticket_id, 'error', 'Stuck: could not draft this email', msg);
-        const [s] = await d.db.q<Any>('select * from stores where id = $1', [job.store_id]);
-        await alertOwner(d, s, 'An email is stuck and needs you. Open Needs You.', job.ticket_id);
         out.stuck++;
       } else {
         const wait = BACKOFF_MIN[Math.min(job.attempts - 1, BACKOFF_MIN.length - 1)];
@@ -63,7 +59,19 @@ export async function runJobs(d: Deps, o: { storeId?: string; max?: number; budg
       }
     }
   }
+  await surfaceStuck(d, o.storeId);
   return out;
+}
+
+/** A stuck job must never sit unseen: its email moves to Needs You, with one alert. Also covers jobs whose worker died too many times. */
+export async function surfaceStuck(d: Deps, storeId?: string) {
+  const stuck = await d.db.q<Any>(`update jobs set alerted = true, updated_at = now() where status = 'stuck' and not alerted ${storeId ? 'and store_id = $1' : ''} returning id, store_id, ticket_id, last_error`, storeId ? [storeId] : []);
+  for (const job of stuck) {
+    await d.db.q(`update tickets set status = 'escalated', escalate_reason = $2 where id = $1 and status = 'open'`, [job.ticket_id, 'The AI could not write a draft for this email. It needs you.']);
+    await event(d, job.store_id, job.ticket_id, 'error', 'Stuck: could not draft this email', job.last_error ?? '');
+    const [s] = await d.db.q<Any>('select * from stores where id = $1', [job.store_id]);
+    await alertOwner(d, s, 'An email is stuck and needs you. Open Needs You.', job.ticket_id);
+  }
 }
 
 /** One full round: read every inbox, then work the job list. Called every minute, and by "Check now". */

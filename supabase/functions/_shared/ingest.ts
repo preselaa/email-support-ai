@@ -33,7 +33,7 @@ export async function saveEmail(d: Deps, store: Any, connectionId: string | null
       const refs = [...new Set([e.inReplyTo, ...e.references].filter(Boolean))] as string[];
       if (refs.length) {
         [ticket] = await db.q(`select t.* from messages m join tickets t on t.id = m.ticket_id
-          where m.store_id = $1 and m.message_id_header in (select jsonb_array_elements_text($2::jsonb)) and t.status <> 'skipped' order by m.created_at desc limit 1`, [store.id, JSON.stringify(refs)]);
+          where m.store_id = $1 and m.message_id_header in (select jsonb_array_elements_text($2::text::jsonb)) and t.status <> 'skipped' order by m.created_at desc limit 1`, [store.id, JSON.stringify(refs)]);
       }
       if (!ticket && e.providerThreadId) [ticket] = await db.q('select * from tickets where store_id = $1 and provider_thread_id = $2', [store.id, e.providerThreadId]);
     }
@@ -100,7 +100,7 @@ export async function pollConnection(d: Deps, connId: string, budgetMs = 40_000)
       // first run: start at "now" (or the older date the owner picked), so old mail is never answered by surprise
       const older = new Date(conn.start_at).getTime() < new Date(conn.created_at).getTime() - 60_000;
       cursor = await plug.startCursor(older ? new Date(conn.start_at) : null);
-      await d.db.q('update mail_connections set cursor = $2::jsonb where id = $1', [connId, JSON.stringify(cursor)]);
+      await d.db.q('update mail_connections set cursor = $2::text::jsonb where id = $1', [connId, JSON.stringify(cursor)]);
     }
     for (let page = 0; page < 200; page++) {
       const r = await plug.fetchNew(cursor, 50);
@@ -111,7 +111,7 @@ export async function pollConnection(d: Deps, connId: string, budgetMs = 40_000)
       }
       // the position is saved only after every email on the page is safely stored
       cursor = r.cursor;
-      await d.db.q(`update mail_connections set cursor = $2::jsonb, poll_locked_until = now() + interval '3 minutes' where id = $1`, [connId, JSON.stringify(cursor)]);
+      await d.db.q(`update mail_connections set cursor = $2::text::jsonb, poll_locked_until = now() + interval '3 minutes' where id = $1`, [connId, JSON.stringify(cursor)]);
       if (!r.more || d.now().getTime() - started > budgetMs) break;
     }
     const fresh = plug.newSecret?.();

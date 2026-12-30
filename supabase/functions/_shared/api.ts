@@ -240,7 +240,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         const startAt = p.start_at ? new Date(p.start_at) : d.now();
         if (Number.isNaN(startAt.getTime())) throw bad('That start date is not a date.');
         const cursor = await plug.startCursor(p.start_at ? startAt : null);
-        const [c] = await d.db.q<Any>(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, 'imap', $2, $3::jsonb, $4, $5::jsonb, $6, 'active', now())
+        const [c] = await d.db.q<Any>(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, 'imap', $2, $3::text::jsonb, $4, $5::text::jsonb, $6, 'active', now())
           on conflict (store_id, email) do update set provider = 'imap', config = excluded.config, secret_enc = excluded.secret_enc, cursor = excluded.cursor, start_at = excluded.start_at, status = 'active', last_error = null, last_ok_at = now() returning id`,
           [p.store_id, email, JSON.stringify(cfg), await seal(master(d), { password }), JSON.stringify(cursor), startAt.toISOString()]);
         await event(d, p.store_id, null, 'lookup', `Inbox connected: ${email}`, 'Only mail that arrives from now on is read. Nothing in the inbox is changed.');
@@ -310,7 +310,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
           const r = await autoReady(d, p.store_id, id);
           if (!r.ready) throw bad(`Not yet. Auto-send unlocks after ${AUTO_MIN_REVIEWED} approved drafts with at least ${Math.round(AUTO_MIN_UNCHANGED * 100)}% sent unchanged. "${next.name}" has ${r.reviewed} reviewed, ${r.unchanged} unchanged.`, { readiness: r });
         }
-        await d.db.q('insert into playbook_history (store_id, playbook_id, snapshot, changed_by) values ($1, $2, $3::jsonb, $4)', [p.store_id, id, cur ? JSON.stringify(cur) : null, m.userId]);
+        await d.db.q('insert into playbook_history (store_id, playbook_id, snapshot, changed_by) values ($1, $2, $3::text::jsonb, $4)', [p.store_id, id, cur ? JSON.stringify(cur) : null, m.userId]);
         if (cur) await d.db.q(`update playbook set name = $3, icon = $4, color = $5, mode = $6, rule = $7, example = $8, auto_enabled_at = case when $6 = 'auto' and mode <> 'auto' then now() when $6 <> 'auto' then null else auto_enabled_at end where store_id = $1 and id = $2`, [p.store_id, id, next.name, next.icon, next.color, next.mode, next.rule, next.example]);
         else {
           const [mx] = await d.db.q<Any>('select coalesce(max(sort), 0) + 1 as n from playbook where store_id = $1', [p.store_id]);
@@ -412,7 +412,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         if (!found.length) throw bad('No order with that number was found in Shopify.');
         const o = found[0];
         const facts = { ...(t.facts ?? { customerEmail: t.customer_email, membership: null, pastActions: [] }), order: o, orderVerified: true, orderMismatch: false, pinned: true };
-        await d.db.q(`update tickets set facts = $2::jsonb, order_verified = true, order_number = $3, shopify_order_id = $4, product = $5, amount = $6, tracking_url = $7 where id = $1`, [t.id, JSON.stringify(facts), o.name.replace('#', ''), o.legacyId, o.product, Number(o.total), o.trackingUrl]);
+        await d.db.q(`update tickets set facts = $2::text::jsonb, order_verified = true, order_number = $3, shopify_order_id = $4, product = $5, amount = $6, tracking_url = $7 where id = $1`, [t.id, JSON.stringify(facts), o.name.replace('#', ''), o.legacyId, o.product, Number(o.total), o.trackingUrl]);
         await event(d, p.store_id, t.id, 'lookup', `Order ${o.name} linked by you`, `Placed with ${o.email}`);
         return ok({ order: o });
       }
@@ -448,7 +448,7 @@ export async function handleOAuthCallback(d: Deps, query: Record<string, string>
     if (!email) return back('Signed in, but the email address could not be read.', false);
     const cursor = await plug.startCursor(null);
     const secret = plug.newSecret?.() ?? { refreshToken: tok.refreshToken };
-    await d.db.q(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, $2, $3, '{}'::jsonb, $4, $5::jsonb, now(), 'active', now())
+    await d.db.q(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, $2, $3, '{}'::jsonb, $4, $5::text::jsonb, now(), 'active', now())
       on conflict (store_id, email) do update set provider = excluded.provider, secret_enc = excluded.secret_enc, cursor = excluded.cursor, start_at = now(), status = 'active', last_error = null, last_ok_at = now()`,
       [st.s, provider, email, await seal(master(d), secret), JSON.stringify(cursor)]);
     await event(d, st.s, null, 'lookup', `Inbox connected: ${email}`, 'Only mail that arrives from now on is read. Nothing in the inbox is changed.');

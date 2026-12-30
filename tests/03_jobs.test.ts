@@ -158,8 +158,13 @@ test('step 3: 500 emails with crashes everywhere. None lost, none answered twice
   w.deps.db = { ...db, q: (sql: string, p?: unknown[]) => { if (chaos && /^\s*update tickets set category/.test(sql) && rnd() < 0.05) { crashes.db++; return Promise.reject(new Error('connection terminated unexpectedly')); } return realQ(sql, p); }, tx: db.tx } as typeof db;
 
   for (let round = 0; round < 60; round++) {
+    if (round < 8) {
+      // a worker picks up a few emails and then dies before finishing them
+      await pollConnection(w.deps, conn);
+      const r = await realQ(`select id from jobs where status = 'queued' order by seq limit 3`);
+      for (const j of r as { id: string }[]) { crashes.worker++; await realQ(`update jobs set status = 'running', attempts = attempts + 1, locked_until = now() - interval '1 second' where id = $1`, [j.id]); }
+    }
     await Promise.all([tick(w.deps, undefined, 600_000), tick(w.deps, undefined, 600_000)]);
-    if (rnd() < 0.3) { const r = await realQ(`select id from jobs where status = 'queued' limit 3`); for (const j of r as { id: string }[]) { crashes.worker++; await realQ(`update jobs set status = 'running', attempts = attempts + 1, locked_until = now() - interval '1 second' where id = $1`, [j.id]); } }
     await timePasses();
     if (round === 45) chaos = false;                         // things calm down; everything left must now drain
     if (!chaos && (await count(`select 1 from jobs where status in ('queued','running','waiting')`)) === 0 && (await one(`select cursor from mail_connections`)).cursor?.pos === 500) break;

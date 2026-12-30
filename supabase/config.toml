@@ -1,0 +1,9 @@
+# The functions check the login themselves (see _shared/auth.ts), because the new Supabase publishable keys are not JWTs.
+[functions.process-inbox]
+verify_jwt = false
+[functions.take-action]
+verify_jwt = false
+[functions.store-admin]
+verify_jwt = false
+[functions.mail-oauth]
+verify_jwt = false

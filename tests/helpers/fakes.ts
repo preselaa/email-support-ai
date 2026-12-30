@@ -162,17 +162,18 @@ export class FakeReign {
 }
 
 // ---------------- everything wired together ----------------
-export type World = { deps: Deps; mail: FakeMail; ai: FakeAI; shopify: FakeShopify; reign: FakeReign; files: Map<string, Uint8Array>; alerts: string[]; users: Map<string, Caller>; env: Record<string, string>; clock: { now: Date }; requests: string[] };
+export type World = { deps: Deps; mail: FakeMail; ai: FakeAI; shopify: FakeShopify; reign: FakeReign; files: Map<string, Uint8Array>; alerts: string[]; users: Map<string, Caller>; env: Record<string, string>; clock: { now: Date }; requests: string[]; routes: ((url: string, init: RequestInit) => Response | Promise<Response> | null)[] };
 
 export function makeWorld(db: Db, over: Partial<Record<string, string>> = {}): World {
   const mail = new FakeMail(), ai = new FakeAI(), shopify = new FakeShopify(), reign = new FakeReign();
-  const files = new Map<string, Uint8Array>(), alerts: string[] = [], users = new Map<string, Caller>(), requests: string[] = [];
+  const files = new Map<string, Uint8Array>(), alerts: string[] = [], users = new Map<string, Caller>(), requests: string[] = [], routes: World['routes'] = [];
   const env: Record<string, string> = { KEYS_ENCRYPTION_KEY: 'test-master-key-0123456789abcdef0123456789', WORKER_SECRET: 'worker-secret-for-tests-0123456789', APP_URL: 'https://app.example/', SUPABASE_URL: 'https://proj.supabase.co', GOOGLE_CLIENT_ID: 'g-id', GOOGLE_CLIENT_SECRET: 'g-secret', MICROSOFT_CLIENT_ID: 'm-id', MICROSOFT_CLIENT_SECRET: 'm-secret', ...over } as Record<string, string>;
   const clock = { now: new Date('2026-12-30T17:00:00Z') };
   const fakeFetch = ((input: Any, init: RequestInit = {}) => {
     const url = String(typeof input === 'string' ? input : input.url);
     requests.push(`${init.method ?? 'GET'} ${url}`);
     try {
+      for (const r of routes) { const hit = r(url, init); if (hit) return Promise.resolve(hit); }
       if (url.startsWith('https://api.anthropic.com/')) return Promise.resolve(ai.handle(url, init));
       if (url.includes('.myshopify.com/')) return Promise.resolve(shopify.handle(url, init));
       if (url.startsWith('https://api.reign-sandbox.com/') || url.startsWith('https://api.reign.com/')) return Promise.resolve(reign.handle(url, init));
@@ -186,7 +187,7 @@ export function makeWorld(db: Db, over: Partial<Record<string, string>> = {}): W
     remove: (ps) => { ps.forEach((p) => files.delete(p)); return Promise.resolve(); },
   };
   const deps: Deps = { db, fetch: fakeFetch, now: () => clock.now, env: (k) => env[k], files: fileStore, sleep: () => Promise.resolve(), mail: () => mail, verifyUser: (b) => Promise.resolve(users.get(b) ?? null), inviteUser: () => Promise.resolve() };
-  return { deps, mail, ai, shopify, reign, files, alerts, users, env, clock, requests };
+  return { deps, mail, ai, shopify, reign, files, alerts, users, env, clock, requests, routes };
 }
 
 /** Gives a store a connected fake inbox, Shopify, Reign (sandbox key) and AI key. */

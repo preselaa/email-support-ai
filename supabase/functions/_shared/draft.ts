@@ -87,8 +87,8 @@ export async function draftFor(d: Deps, ticketId: string, messageId: string, opt
 
   await event(d, s.id, t.id, 'ai', `Sorted as: ${pb.name}`, `${Math.round(ai.confidence * 100)}% sure${ai.summary ? ' · ' + ai.summary : ''}`);
   const o = facts.order;
-  await d.db.q(`update tickets set category = $2, sentiment = $3, confidence = $4, ai_draft = $5, draft_original = $5, draft_flags = $6::jsonb, draft_for_message = $7,
-      suggested_action = $8, facts = $9::jsonb, order_verified = $10, order_number = $11, shopify_order_id = $12, product = $13, amount = $14, tracking_url = $15,
+  await d.db.q(`update tickets set category = $2, sentiment = $3, confidence = $4, ai_draft = $5, draft_original = $5, draft_flags = $6::text::jsonb, draft_for_message = $7,
+      suggested_action = $8, facts = $9::text::jsonb, order_verified = $10, order_number = $11, shopify_order_id = $12, product = $13, amount = $14, tracking_url = $15,
       urgent = $16, escalate_reason = $17, status = $18 where id = $1`,
     [t.id, pb.id, ai.sentiment, ai.confidence, ai.reply, JSON.stringify(flags), messageId, pb.action_type, JSON.stringify({ ...facts, pinned: !!pinned }), facts.orderVerified,
       o?.name?.replace('#', '') ?? null, o?.legacyId ?? null, o?.product ?? null, o ? Number(o.total) : null, o?.trackingUrl ?? null,

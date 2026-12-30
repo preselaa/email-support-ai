@@ -13,10 +13,10 @@ import { event, bad, errText, HttpError, usd } from './util.ts';
 const RETRY_WINDOW_H = 23;       // Reign remembers an Idempotency-Key for 24 hours. After that a "retry" would be a brand new request.
 
 async function log(d: Deps, a: { id: string; store_id: string; ticket_id: string | null }, ev: string, detail: Any, actor: string | null) {
-  await d.db.q('insert into action_log (store_id, action_id, ticket_id, event, detail, actor) values ($1, $2, $3, $4, $5::jsonb, $6)', [a.store_id, a.id, a.ticket_id, ev, JSON.stringify(detail ?? {}), actor]);
+  await d.db.q('insert into action_log (store_id, action_id, ticket_id, event, detail, actor) values ($1, $2, $3, $4, $5::text::jsonb, $6)', [a.store_id, a.id, a.ticket_id, ev, JSON.stringify(detail ?? {}), actor]);
 }
 async function setStatus(d: Deps, id: string, status: string, o: { note?: string | null; ref?: string | null; detail?: Any } = {}) {
-  const [a] = await d.db.q<Any>(`update actions set status = $2, note = coalesce($3, note), provider_ref = coalesce($4, provider_ref), detail = coalesce(detail, '{}'::jsonb) || $5::jsonb,
+  const [a] = await d.db.q<Any>(`update actions set status = $2, note = coalesce($3, note), provider_ref = coalesce($4, provider_ref), detail = coalesce(detail, '{}'::jsonb) || $5::text::jsonb,
     confirmed_at = case when $2 in ('done','done_manual') then now() else confirmed_at end, updated_at = now() where id = $1 returning *`, [id, status, o.note ?? null, o.ref ?? null, JSON.stringify(o.detail ?? {})]);
   return a;
 }
@@ -51,7 +51,7 @@ async function start(d: Deps, t: Any, type: string, targetKey: string, fields: {
     if (done) return { action: done, fresh: false };
   }
   const [a] = await d.db.q<Any>(`insert into actions (store_id, ticket_id, customer_id, type, status, target_key, amount_cents, currency, detail, note, done_by)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11) on conflict (store_id, target_key) where target_key is not null and status in ('todo','running','unknown') do nothing returning *`,
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10, $11) on conflict (store_id, target_key) where target_key is not null and status in ('todo','running','unknown') do nothing returning *`,
     [t.store_id, t.id, t.customer_id, type, fields.status ?? 'running', targetKey, fields.amount ?? null, fields.currency ?? null, JSON.stringify(fields.detail ?? {}), fields.note ?? null, userId]);
   if (!a) { const [other] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('todo','running','unknown') limit 1`, [t.store_id, targetKey]); return { action: other, fresh: false }; }
   await log(d, a, 'requested', { type, target: targetKey, amount_cents: fields.amount ?? null }, userId);

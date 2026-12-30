@@ -452,3 +452,10 @@ revoke execute on function claim_jobs(int, uuid) from anon, authenticated, publi
 do $$ begin
   alter publication supabase_realtime add table events;
 exception when duplicate_object then null; when undefined_object then null; end $$;
+
+-- ===================================================================================
+-- 11. Private storage for photos customers send. Only the edge functions can read or write it.
+-- ===================================================================================
+do $$ begin
+  insert into storage.buckets (id, name, public, file_size_limit) values ('support-attachments', 'support-attachments', false, 10485760) on conflict (id) do update set public = false;
+exception when undefined_table then null; when invalid_schema_name then null; end $$;

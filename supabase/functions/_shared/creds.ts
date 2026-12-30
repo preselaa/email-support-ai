@@ -13,7 +13,7 @@ const master = (d: Deps) => d.env('KEYS_ENCRYPTION_KEY') ?? '';
 
 export async function saveCredential(d: Deps, storeId: string, service: 'shopify' | 'reign' | 'ai', secret: Any, meta: Any = {}) {
   const enc = await seal(master(d), secret);
-  await d.db.q(`insert into store_credentials (store_id, service, secret_enc, meta, updated_at) values ($1, $2, $3, $4::jsonb, now())
+  await d.db.q(`insert into store_credentials (store_id, service, secret_enc, meta, updated_at) values ($1, $2, $3, $4::text::jsonb, now())
     on conflict (store_id, service) do update set secret_enc = excluded.secret_enc, meta = excluded.meta, updated_at = now()`, [storeId, service, enc, JSON.stringify(meta)]);
 }
 export async function clearCredential(d: Deps, storeId: string, service: string) {

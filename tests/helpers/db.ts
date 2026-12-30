@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../../supabase/functions/_shared/types.ts';
 
-const SUPABASE_STUBS = `
+export const SUPABASE_STUBS = `
 create schema if not exists auth;
 create table auth.users (id uuid primary key default gen_random_uuid(), email text unique);
 create or replace function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;

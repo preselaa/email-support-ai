@@ -4,11 +4,12 @@ import { ImapSmtp, type ImapConfig } from './imap.ts';
 import { GoogleMail } from './google.ts';
 import { MicrosoftMail } from './microsoft.ts';
 import { AtomicMail } from './atomic.ts';
+import { HttpError } from '../util.ts';
 
 export const oauthApp = (d: Pick<Deps, 'env'>, provider: 'google' | 'microsoft') => {
   const p = provider === 'google' ? 'GOOGLE' : 'MICROSOFT';
   const clientId = d.env(`${p}_CLIENT_ID`) ?? '', clientSecret = d.env(`${p}_CLIENT_SECRET`) ?? '';
-  if (!clientId || !clientSecret) throw new Error(`${provider === 'google' ? 'Google' : 'Microsoft'} sign-in is not set up yet. Do the one-time setup in SETUP.md (${provider === 'google' ? 'step 7' : 'step 8'}), then try again.`);
+  if (!clientId || !clientSecret) throw new HttpError(400, `${provider === 'google' ? 'Google' : 'Microsoft'} sign-in is not set up yet. Do the one-time setup in SETUP.md (${provider === 'google' ? 'step 7' : 'step 8'}), then try again.`);
   return { clientId, clientSecret };
 };
 
