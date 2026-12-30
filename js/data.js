@@ -1,4 +1,5 @@
-// Demo data. Replace with live data from the worker / Supabase later.
+// DEMO data only. Every name, email and order here is made up. It never mixes with real emails:
+// the demo runs entirely in the browser (js/demo.js) and never touches the database.
 window.SUPPORT_DATA = (() => {
   const CATEGORIES = [
     { id: 'tracking', action: null,  name: 'Where is my order', icon: 'truck', color: '#3b82f6', mode: 'draft',
@@ -13,10 +14,10 @@ window.SUPPORT_DATA = (() => {
     { id: 'never_signed_up', action: null,  name: '"I never signed up"', icon: 'user-x', color: '#f59e0b', mode: 'draft',
       rule: 'Calm and factual. State only what the records verify. Never claim an email or sign-up the data does not show. Offer to cancel. Escalate if the records do not show a clear sign-up.',
       example: 'Hi {first_name},\n\nThank you for reaching out, and I understand your concern. I\'ve reviewed your account to clarify what happened.\n\nThe VIP membership was added to your order on {date}.\n\nIf you don\'t want to remain a member, I can cancel it right now so there are no further charges.\n\nPresela Support' },
-    { id: 'multi_refund', action: 'Cancel VIP + refund last charge',  name: 'Refund my previous charges', icon: 'banknote', color: '#06b6d4', mode: 'draft',
+    { id: 'multi_refund', action: 'Cancel membership + refund last charge',  name: 'Refund my previous charges', icon: 'banknote', color: '#06b6d4', mode: 'draft',
       rule: 'Cancel, then refund only the most recent charge as goodwill. If they push again, escalate with a suggested larger or partial refund.',
       example: 'Hi {first_name},\n\nYour membership is now cancelled, so there will be no further charges. The earlier billing cycles have passed, but as a gesture of goodwill I\'m refunding your most recent payment of {amount}.\n\nPresela Support' },
-    { id: 'refund', action: 'Refund order in Shopify',  name: 'Refund / return', icon: 'rotate-ccw', color: '#06b6d4', mode: 'draft',
+    { id: 'refund', action: 'Refund through Reign',  name: 'Refund / return', icon: 'rotate-ccw', color: '#06b6d4', mode: 'draft',
       rule: '30-day money back guarantee. Auto-approve under the refund limit. Ask for a photo only if damaged. Over the limit goes to a human.',
       example: 'Hi {first_name},\n\nNo problem at all. I\'ve processed a refund of {amount} to your original payment method. It should show in 5–10 business days.\n\nPresela Support' },
     { id: 'damaged', action: 'Send free replacement',  name: 'Damaged / wrong item', icon: 'package-x', color: '#ef4444', mode: 'draft',

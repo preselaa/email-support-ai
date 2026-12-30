@@ -4,7 +4,7 @@ import { findOrderNumbers } from '../supabase/functions/_shared/orders.ts';
 import { stripQuoted, htmlToText, cleanBody, cleanLine } from '../supabase/functions/_shared/text.ts';
 import { skipReason, customerAddress } from '../supabase/functions/_shared/skip.ts';
 import { findClaims, checkDraft, escalateReason, blocked } from '../supabase/functions/_shared/guard.ts';
-import { oldOrderGuess, oldStripQuoted } from './helpers/legacy.ts';
+import { oldOrderGuess, oldStripQuoted, oldFeedItem, oldAutoRate } from './helpers/legacy.ts';
 import { email, facts } from './helpers/fixtures.ts';
 
 // ---------- Bug 9: order numbers ----------
@@ -141,4 +141,13 @@ test('bank, chargeback, fraud, lawyer, injury, threats, anger and a third email 
   assert.match(escalateReason('any update?', 3)!, /Third email/);
   assert.equal(escalateReason('Hi, where is my order? Thanks!', 1), null);
   assert.equal(escalateReason('Can I change the delivery address on my order?', 2), null);
+});
+
+// ---------- Old dashboard bugs, shown on the old code itself (the fixed screens are tested in tests/ui) ----------
+test('bug 6 (old code): the live feed put the sender name on the page as real HTML', () => {
+  const html = oldFeedItem({ title: 'Email received from <img src=x onerror=steal()>', sub: 'hi' });
+  assert.match(html, /<img src=x onerror=steal\(\)>/);
+});
+test('small bug (old code): with no emails the automation rate showed "NaN%"', () => {
+  assert.equal(oldAutoRate([{ automated: 0, manual: 0 }]), 'NaN%');
 });

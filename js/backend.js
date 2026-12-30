@@ -1,88 +1,100 @@
-// Connects the dashboard to Supabase. If CONFIG is empty, the app runs on demo data.
-window.Backend = (() => {
+// The LIVE backend: talks to Supabase. Reading goes straight to the database (which only shows an invited, logged-in
+// person their own stores). Every change goes through an edge function that checks who is asking.
+// The demo (js/demo.js) offers the exact same functions on made-up data, so the screens are one piece of code.
+window.LiveBackend = (() => {
   const C = window.CONFIG || {};
   const enabled = !!(C.SUPABASE_URL && C.SUPABASE_ANON_KEY && window.supabase);
   const sb = enabled ? window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY) : null;
-  const COLORS = ['#3b82f6', '#a855f7', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899', '#8b5cf6'];
-  const colorFor = (s) => COLORS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
-  const B = { enabled, live: false, sb, stats: null, storeId: null, channel: null };
+  const { colorFor } = window.U;
+  const PAGE = 200;
+  const TICKET = '*, customers(id,name,email), messages(id,direction,body,sent_by,created_at,from_name,unchanged,attachments(id,filename,is_image,size_bytes,storage_path))';
+  const B = { mode: 'live', enabled, sb, channel: null };
 
   function mapTicket(r) {
-    const msgs = (r.messages || []).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-    const name = r.customers?.name || r.customers?.email || 'Customer';
+    const msgs = (r.messages || []).slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    const email = r.customers?.email || '', name = r.customers?.name || email || 'Customer';
     return {
-      id: r.id, dbId: r.id, category: r.category || 'product_q', subject: r.subject || '(no subject)',
-      customer: { name, first: name.split(' ')[0], email: r.customers?.email || '', color: colorFor(r.customers?.email || name) },
-      body: msgs.find(m => m.direction === 'in')?.body || '', order: r.order_number || '—', product: r.product || '—', amount: r.amount ?? '0.00',
-      status: r.status, confidence: r.confidence ?? 0, reply: r.ai_draft || '', sentiment: r.sentiment || 'neutral',
-      responseSec: r.first_response_sec || 0, time: new Date(r.created_at), actionDone: r.action_done, suggestedAction: r.suggested_action,
-      thread: msgs.map(m => ({ from: m.direction === 'in' ? 'customer' : 'us', text: m.body, time: new Date(m.created_at), by: m.sent_by })),
+      id: r.id, storeId: r.store_id, status: r.status, category: r.category || 'product_q', subject: r.subject || '(no subject)', source: r.source || 'mail',
+      urgent: !!r.urgent, escalateReason: r.escalate_reason || '', skipReason: r.skip_reason || '', resolution: r.resolution || '',
+      confidence: Number(r.confidence ?? 0), sentiment: r.sentiment || 'neutral', draft: r.ai_draft || '', draftOriginal: r.draft_original || '', flags: r.draft_flags || [],
+      facts: r.facts || null, orderVerified: !!r.order_verified, order: r.order_number || '', product: r.product || '', amount: r.amount, suggestedAction: r.suggested_action || '',
+      time: new Date(r.created_at), updated: new Date(r.updated_at), responseSec: r.first_response_sec || 0,
+      customer: { id: r.customers?.id || r.customer_id, name, first: name.split(' ')[0], email, color: colorFor(email || name) },
+      thread: msgs.map((m) => ({ id: m.id, from: m.direction === 'in' ? 'customer' : 'us', by: m.sent_by, text: m.body, time: new Date(m.created_at), fromName: m.from_name || '', unchanged: m.unchanged,
+        attachments: (m.attachments || []).map((a) => ({ id: a.id, filename: a.filename, isImage: !!a.is_image, size: a.size_bytes, saved: !!a.storage_path })) })),
     };
   }
+  const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
 
-  B.listStores = async () => { const { data, error } = await sb.from('stores').select('*').order('created_at'); if (error) throw error; return data; };
+  // ----- login -----
+  B.session = async () => (await sb.auth.getSession()).data.session;
+  B.signIn = async (email, password) => { const { error } = await sb.auth.signInWithPassword({ email, password }); if (error) throw error; };
+  B.signOut = () => sb.auth.signOut();
+  B.forgot = async (email) => { const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }); if (error) throw error; };
+  B.setPassword = async (password) => { const { error } = await sb.auth.updateUser({ password }); if (error) throw error; };
+  B.onAuth = (fn) => sb.auth.onAuthStateChange((ev) => fn(ev));
+  // second code (authenticator app)
+  B.mfaState = async () => {
+    const lvl = must(await sb.auth.mfa.getAuthenticatorAssuranceLevel());
+    const f = must(await sb.auth.mfa.listFactors());
+    return { level: lvl.currentLevel, verified: (f.totp || []).filter((x) => x.status === 'verified'), all: f.all || [] };
+  };
+  B.mfaEnroll = async () => {
+    const st = await B.mfaState();
+    for (const f of st.all.filter((x) => x.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: f.id });       // clear half-finished tries
+    const d = must(await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Support AI ' + Date.now().toString(36) }));
+    return { factorId: d.id, qr: d.totp.qr_code, secret: d.totp.secret };
+  };
+  B.mfaVerify = async (factorId, code) => { must(await sb.auth.mfa.challengeAndVerify({ factorId, code })); };
 
-  B.loadAll = async (D, storeId) => {
-    B.storeId = storeId;
-    const [pb, tk, st, dv, ev] = await Promise.all([
-      sb.from('playbook').select('*').eq('store_id', storeId).order('sort'),
-      sb.from('tickets').select('*, customers(name,email), messages(direction,body,sent_by,created_at)').eq('store_id', storeId).order('created_at', { ascending: false }).limit(1000),
-      sb.from('support_stats').select('*').eq('store_id', storeId).maybeSingle(),
-      sb.from('daily_volume').select('*').eq('store_id', storeId).order('day'),
-      sb.from('events').select('*').eq('store_id', storeId).order('created_at', { ascending: false }).limit(100),
+  // ----- calling the edge functions -----
+  async function call(fn, body) {
+    const { data, error } = await sb.functions.invoke(fn, { body });
+    if (error) {
+      let j = null; try { j = await error.context.json(); } catch { /* not JSON */ }
+      const e = new Error(j?.error || error.message || 'Could not reach the server.'); e.status = error.context?.status; e.info = j || {}; throw e;
+    }
+    if (data?.error) { const e = new Error(data.error); e.info = data; throw e; }
+    return data;
+  }
+  B.admin = (body) => call('store-admin', body);
+  B.act = (body) => call('take-action', body);
+  B.checkNow = (storeId) => call('process-inbox', { store_id: storeId });
+  B.whoami = () => B.admin({ action: 'whoami' });
+
+  // ----- reading -----
+  B.stores = async () => must(await sb.from('stores').select('*').order('created_at'));
+  B.load = async (storeId) => {
+    const q = (t) => sb.from(t).select('*').eq('store_id', storeId);
+    const [pb, tk, st, dv, ev, he, rd, bt, bp, ac, ob, jb] = await Promise.all([
+      q('playbook').order('sort'),
+      sb.from('tickets').select(TICKET).eq('store_id', storeId).order('updated_at', { ascending: false }).range(0, PAGE - 1),
+      q('support_stats').maybeSingle(), q('daily_volume').order('day'), q('events').order('created_at', { ascending: false }).limit(100),
+      q('health').maybeSingle(), q('auto_readiness'), q('analytics_by_type'), q('analytics_by_product').order('emails', { ascending: false }).limit(8),
+      sb.from('actions').select('id,ticket_id,customer_id,type,status,target_key,amount_cents,currency,note,provider_ref,created_at,confirmed_at').eq('store_id', storeId).in('status', ['todo', 'unknown']).order('created_at'),
+      sb.from('outbox').select('id,ticket_id,to_email,subject,body,error,created_at').eq('store_id', storeId).eq('status', 'unknown'),
+      sb.from('jobs').select('id,ticket_id,status,wait_reason,last_error,attempts,updated_at').eq('store_id', storeId).in('status', ['stuck', 'waiting']).limit(200),
     ]);
-    for (const r of [pb, tk, st, dv, ev]) if (r.error) throw r.error;
-    if (pb.data.length) { D.CATEGORIES.length = 0; pb.data.forEach(p => D.CATEGORIES.push({ id: p.id, name: p.name, icon: p.icon, color: p.color, mode: p.mode, rule: p.rule, example: p.example, action: p.action_label, actionType: p.action_type })); }
-    D.tickets.length = 0; tk.data.forEach(r => D.tickets.push(mapTicket(r)));
-    D.days.length = 0; dv.data.forEach(d => D.days.push({ label: new Date(d.day + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), automated: d.automated, manual: d.manual }));
-    B.stats = st.data; B.events = ev.data; B.live = true;
+    return {
+      playbook: must(pb), tickets: must(tk).map(mapTicket), more: tk.data.length === PAGE, stats: must(st), days: must(dv), events: must(ev), health: must(he),
+      readiness: must(rd), byType: must(bt), byProduct: must(bp), todos: must(ac), unsure: must(ob), jobs: must(jb),
+    };
   };
-
-  B.refreshTicket = async (id, D) => {
-    const { data } = await sb.from('tickets').select('*, customers(name,email), messages(direction,body,sent_by,created_at)').eq('id', id).single();
-    if (!data) return; const t = mapTicket(data); const i = D.tickets.findIndex(x => x.id === id);
-    if (i >= 0) D.tickets[i] = t; else D.tickets.unshift(t);
+  B.loadOlder = async (storeId, beforeISO) => { const d = must(await sb.from('tickets').select(TICKET).eq('store_id', storeId).lt('updated_at', beforeISO).order('updated_at', { ascending: false }).range(0, PAGE - 1)); return { tickets: d.map(mapTicket), more: d.length === PAGE }; };
+  B.ticket = async (id) => { const r = await sb.from('tickets').select(TICKET).eq('id', id).maybeSingle(); return r.data ? mapTicket(r.data) : null; };
+  // Search the whole store (not just what is loaded): subject, order number, customer name or email.
+  B.search = async (storeId, text) => {
+    const s = text.replace(/[%,()*\\]/g, ' ').trim(); if (s.length < 2) return [];
+    const cust = must(await sb.from('customers').select('id').eq('store_id', storeId).or(`email.ilike.%${s}%,name.ilike.%${s}%`).limit(50)).map((c) => c.id);
+    const a = must(await sb.from('tickets').select(TICKET).eq('store_id', storeId).or(`subject.ilike.%${s}%,order_number.ilike.%${s.replace('#', '')}%`).order('updated_at', { ascending: false }).limit(100));
+    const b = cust.length ? must(await sb.from('tickets').select(TICKET).eq('store_id', storeId).in('customer_id', cust).order('updated_at', { ascending: false }).limit(100)) : [];
+    const seen = new Set(); return [...a, ...b].filter((t) => !seen.has(t.id) && seen.add(t.id)).map(mapTicket);
   };
-
+  B.events = async (storeId, type) => must(await sb.from('events').select('*').eq('store_id', storeId).eq('type', type).order('created_at', { ascending: false }).limit(30));
+  B.history = async (storeId) => must(await sb.from('playbook_history').select('id,playbook_id,created_at').eq('store_id', storeId).order('created_at', { ascending: false }).limit(50));
   B.subscribe = (storeId, onEvent) => {
     if (B.channel) sb.removeChannel(B.channel);
-    B.channel = sb.channel('events-' + storeId).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events', filter: 'store_id=eq.' + storeId }, p => onEvent(p.new)).subscribe();
-  };
-
-  // type: 'send_reply' | 'run_suggested' | 'skip'
-  B.act = async (ticketId, type, extra = {}) => {
-    const { data, error } = await sb.functions.invoke('take-action', { body: { ticket_id: ticketId, type, ...extra }, headers: await authHeaders() });
-    if (error) throw new Error(await errText(error)); if (data?.error) throw new Error(data.error); return data;
-  };
-  // Logged in -> the session is sent automatically. Otherwise (testing, no login) use the setup password.
-  async function authHeaders() {
-    const { data } = await sb.auth.getSession(); if (data?.session) return {};
-    return { 'x-setup-token': sessionStorage.getItem('psa_setup') || await B.unlock() };
-  }
-  async function errText(error) { try { const j = await error.context.json(); return j.error || error.message; } catch { return error.message; } }
-
-  B.savePlaybook = (storeId, c) => sb.from('playbook').upsert({ store_id: storeId, id: c.id, name: c.name, icon: c.icon, color: c.color, mode: c.mode, rule: c.rule, example: c.example }, { onConflict: 'store_id,id' });
-  B.saveSettings = (storeId, s) => sb.from('stores').update({ rep_hourly_rate: s.repHourly, minutes_per_email: s.minutesPerEmail, escalate_phone: s.escalatePhone, signature: s.signature, tone: s.tone }).eq('id', storeId);
-  B.setPaused = (storeId, paused) => sb.from('stores').update({ paused }).eq('id', storeId);
-
-  // ----- Store setup (keys never come back to the browser; only "set / not set") -----
-  B.hasToken = () => !!sessionStorage.getItem('psa_setup');
-  B.unlock = async () => {
-    const tok = await window.modal({ title: 'Setup password', body: 'This is the SETUP_TOKEN you set in Supabase (README, step 4). It protects your API keys until login is turned on.', icon: 'key-round', input: 'Setup password', inputType: 'password', confirm: 'Unlock', cancel: 'Cancel' });
-    if (!tok) throw new Error('Cancelled');
-    sessionStorage.setItem('psa_setup', tok); return tok;
-  };
-  B.admin = async (payload) => {
-    const tok = sessionStorage.getItem('psa_setup') || await B.unlock();
-    const { data, error } = await sb.functions.invoke('store-admin', { body: payload, headers: { 'x-setup-token': tok } });
-    if (error) { if (error.context?.status === 401) sessionStorage.removeItem('psa_setup'); throw new Error(await errText(error)); }
-    if (data?.error) throw new Error(data.error);
-    return data;
-  };
-  B.fetchNow = async (storeId) => {
-    const { data, error } = await sb.functions.invoke('process-inbox', { body: { store_id: storeId }, headers: await authHeaders() });
-    if (error) throw new Error(await errText(error)); if (!data?.ok) throw new Error(data?.error || 'Failed');
-    const r = data.results?.[0] || {}; if (r.error) throw new Error(r.error); return r;
+    B.channel = sb.channel('events-' + storeId).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events', filter: 'store_id=eq.' + storeId }, (p) => onEvent(p.new)).subscribe();
   };
   return B;
 })();
