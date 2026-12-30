@@ -2,12 +2,20 @@
 // Nothing with logic lives here. All logic is in the other _shared files, which the tests cover.
 import postgres from 'postgres';
 import type { Deps } from './types.ts';
-import { pgDb, supabaseFiles, supabaseVerifier, supabaseInviter, supabaseKey } from './pg.ts';
+import { pgDb, supabaseFiles, supabaseVerifier, supabaseInviter, supabaseKey, storedSettings, settingReader } from './pg.ts';
 import { plugFor } from './mail/index.ts';
 import type { Req, Res } from './api.ts';
 
 declare const Deno: { env: { get(k: string): string | undefined }; serve(h: (r: Request) => Response | Promise<Response>): void };
-const env = (k: string) => Deno.env.get(k);
+let stored: Record<string, string> = {};
+const env = settingReader((k) => Deno.env.get(k), () => stored);
+
+let loaded: Promise<void> | null = null;
+/** Reads the settings kept in the database, once per start. If that fails it is tried again on the next request. */
+export function ready(): Promise<void> {
+  if (!loaded) loaded = storedSettings(deps().db).then((s) => { stored = s; }).catch((e) => { loaded = null; throw e; });
+  return loaded;
+}
 
 let cached: Deps | null = null;
 export function deps(): Deps {
@@ -18,7 +26,7 @@ export function deps(): Deps {
   const sql = postgres(dbUrl, { prepare: false, max: 3, idle_timeout: 20, connect_timeout: 10, onnotice: () => {} });
   const d: Deps = {
     db: pgDb(sql), fetch: (i, o) => fetch(i, o), now: () => new Date(), env, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    files: supabaseFiles(fetch, url, service), verifyUser: supabaseVerifier(fetch, url, anon), inviteUser: supabaseInviter(fetch, url, service, env('APP_URL')),
+    files: supabaseFiles(fetch, url, service), verifyUser: supabaseVerifier(fetch, url, anon), inviteUser: (email) => supabaseInviter(fetch, url, service, env('APP_URL'))(email),
     mail: (conn, secret) => plugFor(d, conn, secret),
   };
   return (cached = d);
@@ -34,6 +42,7 @@ function cors(req: Request): Record<string, string> {
 
 export function serve(handler: (d: Deps, req: Req) => Promise<Res>) {
   Deno.serve(async (req) => {
+    await ready().catch((e) => console.error('settings', e));
     const c = cors(req);
     if (req.method === 'OPTIONS') return new Response('ok', { headers: c });
     const send = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...c, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });

@@ -9,6 +9,21 @@ export function pgDb(sql: Any): Db {
   return wrap(sql, false);
 }
 
+/** Settings kept in the database (migration 003): two secrets in Supabase Vault, plus the owner's email and the dashboard's address. */
+export async function storedSettings(db: Db): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  try { const [c] = await db.q<Any>('select owner_email, app_url from app_config limit 1'); if (c?.owner_email) out.OWNER_EMAIL = c.owner_email; if (c?.app_url) out.APP_URL = c.app_url; } catch { /* older database: function secrets are used */ }
+  try {
+    for (const r of await db.q<Any>(`select name, decrypted_secret from vault.decrypted_secrets where name in ('support_ai_keys_encryption_key', 'support_ai_worker_secret')`))
+      if (r.decrypted_secret) out[r.name === 'support_ai_keys_encryption_key' ? 'KEYS_ENCRYPTION_KEY' : 'WORKER_SECRET'] = r.decrypted_secret;
+  } catch { /* no Vault here: function secrets are used */ }
+  return out;
+}
+/** One place to read a setting. A function secret wins, except for the worker secret: the schedule reads that one from the Vault, so the Vault is the truth. */
+export function settingReader(fromEnv: (k: string) => string | undefined, stored: () => Record<string, string>) {
+  return (k: string): string | undefined => (k === 'WORKER_SECRET' ? stored()[k] || fromEnv(k) : fromEnv(k) || stored()[k]) || undefined;
+}
+
 /** Supabase has two kinds of keys. The old ones are login tokens (they start with "ey") and go in both places. The new sb_ keys only go in "apikey". */
 export const keyHeaders = (key: string): Record<string, string> => (key.startsWith('ey') ? { Authorization: `Bearer ${key}`, apikey: key } : { apikey: key });
 /** The old key names are being phased out (early 2027). The new ones are a small list: {"default":"sb_secret_..."}. */
