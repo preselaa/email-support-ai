@@ -3,119 +3,97 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Presela Support AI</title>
+  <!-- Only this site's own scripts may run. Even if a bad email slipped some code onto the page, the browser would refuse to run it. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Support AI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=4" />
-  <script src="https://cdn.jsdelivr.net/npm/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <link rel="stylesheet" href="css/styles.css?v=6" />
+  <script src="vendor/lucide.min.js"></script>
+  <script src="vendor/chart.umd.js"></script>
+  <script src="vendor/supabase.js"></script>
 </head>
 <body>
-  <div class="app">
-    <!-- Sidebar -->
+  <div class="demo-bar" id="demoBar" hidden><i data-lucide="flask-conical"></i><b>DEMO</b><span>Made-up emails, orders and money. Nothing here is real, and nothing is sent.</span><button class="btn ghost sm" id="exitDemo">Exit demo</button></div>
+  <div class="app" id="app" hidden>
     <aside class="sidebar" id="sidebar">
       <div class="store-switch" id="storeSwitch"></div>
       <nav class="nav">
-        <a class="nav-item active" data-view="dashboard"><i data-lucide="layout-dashboard"></i><span>Dashboard</span></a>
+        <a class="nav-item active" data-view="needs"><i data-lucide="hand"></i><span>Needs You</span><span class="badge warn" id="navNeeds">0</span></a>
+        <a class="nav-item" data-view="paste"><i data-lucide="clipboard-paste"></i><span>Paste an Email</span></a>
+        <a class="nav-item" data-view="inbox"><i data-lucide="inbox"></i><span>Inbox</span></a>
         <a class="nav-item" data-view="live"><i data-lucide="radio"></i><span>Live Feed</span><span class="pulse-dot"></span></a>
-        <a class="nav-item" data-view="inbox"><i data-lucide="inbox"></i><span>Inbox</span><span class="badge" id="navInboxCount">0</span></a>
-        <a class="nav-item" data-view="approvals"><i data-lucide="check-check"></i><span>Approvals</span><span class="badge warn" id="navApprovalCount">0</span></a>
-        <a class="nav-item" data-view="escalations"><i data-lucide="siren"></i><span>Escalations</span><span class="badge danger" id="navEscCount">0</span></a>
         <a class="nav-item" data-view="customers"><i data-lucide="users"></i><span>Customers</span></a>
+        <a class="nav-item" data-view="dashboard"><i data-lucide="layout-dashboard"></i><span>Dashboard</span></a>
         <a class="nav-item" data-view="analytics"><i data-lucide="bar-chart-3"></i><span>Analytics</span></a>
-        <div class="nav-label">AI Brain</div>
+        <div class="nav-label">Setup</div>
+        <a class="nav-item" data-view="checklist"><i data-lucide="list-checks"></i><span>Setup checklist</span><span class="badge" id="navChecklist" hidden></span></a>
+        <a class="nav-item" data-view="connect"><i data-lucide="plug"></i><span>Connect</span></a>
         <a class="nav-item" data-view="playbook"><i data-lucide="book-open"></i><span>Playbook</span></a>
-        <a class="nav-item" data-view="automations"><i data-lucide="workflow"></i><span>Automations</span></a>
-        <a class="nav-item" data-view="stores"><i data-lucide="store"></i><span>Stores & Keys</span></a>
-        <a class="nav-item" data-view="integrations"><i data-lucide="plug"></i><span>Integrations</span></a>
+        <a class="nav-item" data-view="automations"><i data-lucide="workflow"></i><span>Auto-send</span></a>
+        <a class="nav-item" data-view="health"><i data-lucide="heart-pulse"></i><span>Health</span><span class="badge danger" id="navHealth" hidden></span></a>
         <a class="nav-item" data-view="settings"><i data-lucide="settings"></i><span>Settings</span></a>
       </nav>
       <div class="ai-status">
-        <div class="ai-status-row"><span class="live-dot"></span><b>AI Agent Online</b></div>
-        <div class="ai-status-sub" id="aiStatusSub">Demo mode · simulated data</div>
+        <div class="ai-status-row"><span class="live-dot"></span><b>AI Online</b></div>
+        <div class="ai-status-sub" id="aiStatusSub">Loading…</div>
+        <a class="link" id="signOut" hidden>Log out</a>
       </div>
     </aside>
 
-    <!-- Main -->
     <main class="main">
       <header class="topbar">
-        <button class="icon-btn mobile-only" id="menuBtn"><i data-lucide="menu"></i></button>
+        <button class="icon-btn mobile-only" id="menuBtn" aria-label="Menu"><i data-lucide="menu"></i></button>
         <div>
-          <h1 id="viewTitle">Dashboard</h1>
-          <p class="muted" id="viewSub">Every email, every reply, in real time.</p>
+          <h1 id="viewTitle">Needs You</h1>
+          <p class="muted" id="viewSub"></p>
         </div>
         <div class="topbar-right">
-          <div class="search"><i data-lucide="search"></i><input id="globalSearch" placeholder="Search emails, customers, orders…" /></div>
+          <div class="search"><i data-lucide="search"></i><input id="globalSearch" placeholder="Search name, email, order #…" aria-label="Search" /></div>
           <button class="btn ghost" id="pauseBtn"><i data-lucide="pause"></i><span>Pause AI</span></button>
         </div>
       </header>
 
-      <section class="view active" id="view-dashboard">
-        <div class="kpis" id="kpis"></div>
-        <div class="grid-2">
-          <div class="card span-2">
-            <div class="card-head">
-              <div><h3>AI automated interactions</h3><p class="muted">Automated vs manual, last 14 days</p></div>
-              <div class="big-stat" id="autoRate">0%</div>
-            </div>
-            <div class="chart-wrap tall"><canvas id="volumeChart"></canvas></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h3><i data-lucide="activity" class="ic"></i> Live activity</h3><p class="muted">What the AI is doing right now</p></div><a class="link" data-goto="live">View all</a></div>
-            <ul class="feed compact" id="miniFeed"></ul>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h3>Why customers email</h3><p class="muted">Categories, last 7 days</p></div></div>
-            <div class="chart-wrap"><canvas id="categoryChart"></canvas></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h3>Products causing tickets</h3><p class="muted">Tickets per product</p></div></div>
-            <div id="productBars"></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h3>Money saved</h3><p class="muted">vs hiring a support rep</p></div></div>
-            <div id="savings"></div>
-          </div>
-        </div>
+      <section class="view active" id="view-needs">
+        <div class="needs-head"><p class="muted" id="needsSummary"></p><div class="row gap"><span class="keys mobile-hide">Shortcuts: <kbd>J</kbd> next <kbd>K</kbd> back <kbd>A</kbd> approve <kbd>E</kbd> edit <kbd>S</kbd> skip <kbd>O</kbd> open</span><button class="btn" id="approveAll"><i data-lucide="check-check"></i>Approve all clean drafts</button></div></div>
+        <div id="needsList"></div>
       </section>
 
-      <section class="view" id="view-live">
-        <div class="card">
-          <div class="card-head">
-            <div><h3><span class="live-dot"></span> Live automation stream</h3><p class="muted">Every step the AI takes, as it happens</p></div>
-            <div class="row gap">
-              <div class="chip-group" id="feedFilters">
-                <button class="chip active" data-f="all">All</button>
-                <button class="chip" data-f="sent">Sent</button>
-                <button class="chip" data-f="received">Received</button>
-                <button class="chip" data-f="escalated">Escalated</button>
-              </div>
-            </div>
+      <section class="view" id="view-paste">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><div><h3><i data-lucide="clipboard-paste" class="ic"></i> Paste a customer's email</h3><p class="muted">The app finds their order and membership and writes the reply. Nothing is sent: you copy the reply back into your own inbox.</p></div></div>
+            <textarea id="pasteText" rows="12" class="reply-edit" placeholder="Paste the whole email here. If it includes the From: line, the customer's address is picked up from it."></textarea>
+            <div class="filter-row" style="margin-top:10px"><input id="pasteEmail" type="email" class="modal-input" placeholder="Customer email (only if it is not in the paste)" autocomplete="off" /><input id="pasteSubject" class="modal-input" placeholder="Subject (optional)" autocomplete="off" /></div>
+            <div class="approval-actions"><button class="btn green" id="pasteGo"><i data-lucide="sparkles"></i>Find order &amp; write reply</button><button class="btn ghost" id="pasteClear">Clear</button></div>
           </div>
-          <ul class="feed" id="liveFeed"></ul>
+          <div class="card" id="pasteResult"><div class="empty"><i data-lucide="mail-question"></i><p>The order, membership and reply will show here.</p></div></div>
         </div>
       </section>
 
       <section class="view" id="view-inbox">
         <div class="split">
           <div class="card list-card">
-            <div class="chip-group scroll" id="inboxFilters"></div>
+            <div class="filters" id="inboxFilters"></div>
             <ul class="ticket-list" id="ticketList"></ul>
             <div class="pager" id="inboxPager"></div>
+            <div id="inboxOlder"></div>
           </div>
-          <div class="card detail-card" id="ticketDetail"><div class="empty"><i data-lucide="mail-open"></i><p>Select an email</p></div></div>
+          <div class="card detail-card" id="ticketDetail"><div class="empty"><i data-lucide="mail-open"></i><p>Tap an email to see the whole thread</p></div></div>
         </div>
       </section>
 
-      <section class="view" id="view-approvals">
-        <div class="card"><div class="card-head"><div><h3>Drafts waiting for you</h3><p class="muted">Approve, edit or reject. Every edit teaches the AI.</p></div><button class="btn" id="approveAll"><i data-lucide="check-check"></i>Approve all</button></div>
-          <div id="approvalList"></div></div>
-      </section>
-
-      <section class="view" id="view-escalations">
-        <div class="card"><div class="card-head"><div><h3>Needs a human</h3><p class="muted">Chargeback threats, angry customers, refunds over your limit</p></div></div>
-          <div id="escList"></div></div>
+      <section class="view" id="view-live">
+        <div class="card">
+          <div class="card-head">
+            <div><h3><span class="live-dot"></span> Live stream</h3><p class="muted">Every step, as it happens</p></div>
+            <div class="chip-group" id="feedFilters">
+              <button class="chip active" data-f="all">All</button><button class="chip" data-f="sent">Sent</button><button class="chip" data-f="received">Received</button><button class="chip" data-f="escalated">Needs you</button><button class="chip" data-f="action">Actions</button><button class="chip" data-f="error">Problems</button>
+            </div>
+          </div>
+          <ul class="feed" id="liveFeed"></ul>
+        </div>
       </section>
 
       <section class="view" id="view-customers">
@@ -125,67 +103,70 @@
         </div>
       </section>
 
+      <section class="view" id="view-dashboard">
+        <div class="kpis" id="kpis"></div>
+        <div class="grid-2">
+          <div class="card span-2">
+            <div class="card-head"><div><h3>Replies sent, last 14 days</h3><p class="muted">Sent by the AI on its own · AI draft you approved · written or edited by you</p></div><div class="big-stat" id="autoRate">—</div></div>
+            <div class="chart-wrap tall"><canvas id="volumeChart"></canvas></div>
+          </div>
+          <div class="card"><div class="card-head"><div><h3><i data-lucide="activity" class="ic"></i> Live activity</h3></div><a class="link" data-goto="live">View all</a></div><ul class="feed compact" id="miniFeed"></ul></div>
+          <div class="card"><div class="card-head"><div><h3>Why customers email</h3><p class="muted">Last 30 days</p></div></div><div class="chart-wrap"><canvas id="categoryChart"></canvas></div><div id="categoryEmpty"></div></div>
+          <div class="card"><div class="card-head"><div><h3>Products causing emails</h3><p class="muted">Last 30 days</p></div></div><div id="productBars"></div></div>
+          <div class="card"><div class="card-head"><div><h3>Money saved</h3><p class="muted">Plain math, shown below. No AI guessing.</p></div></div><div id="savings"></div></div>
+        </div>
+      </section>
+
       <section class="view" id="view-analytics">
         <div class="kpis" id="kpis2"></div>
         <div class="grid-2">
-          <div class="card"><div class="card-head"><h3>Avg first response time (sec)</h3></div><div class="chart-wrap"><canvas id="responseChart"></canvas></div></div>
-          <div class="card"><div class="card-head"><h3>Customer satisfaction</h3></div><div class="chart-wrap"><canvas id="csatChart"></canvas></div></div>
-          <div class="card"><div class="card-head"><h3>Busiest hours</h3></div><div class="chart-wrap"><canvas id="hourChart"></canvas></div></div>
-          <div class="card"><div class="card-head"><h3>Refunds & VIP cancels</h3></div><div class="chart-wrap"><canvas id="refundChart"></canvas></div></div>
+          <div class="card span-2"><div class="card-head"><div><h3>Top issues</h3><p class="muted">Last 30 days. Every number is counted from real emails and replies.</p></div></div><div id="issueTable"></div></div>
+          <div class="card"><div class="card-head"><h3>Replies per day</h3></div><div class="chart-wrap"><canvas id="dailyChart"></canvas></div></div>
+          <div class="card"><div class="card-head"><h3>Products causing emails</h3></div><div id="productBars2"></div></div>
         </div>
       </section>
+
+      <section class="view" id="view-checklist"><div class="card"><div class="card-head"><div><h3>Setup checklist</h3><p class="muted">Go live only when every line is green.</p></div><button class="btn ghost sm" id="checklistRefresh"><i data-lucide="refresh-cw"></i>Check again</button></div><div id="checklist"></div></div></section>
+
+      <section class="view" id="view-connect"><div id="connectBody"></div></section>
 
       <section class="view" id="view-playbook">
-        <div class="grid-2">
-          <div class="card span-2"><div class="card-head"><div><h3>Teach the AI</h3><p class="muted">One rule and one example reply per category. This is what the AI follows.</p></div><button class="btn" id="addRule"><i data-lucide="plus"></i>Add category</button></div>
-          <div id="playbookList"></div></div>
-        </div>
+        <div class="card"><div class="card-head"><div><h3>Teach the AI</h3><p class="muted">One rule and one example reply per email type. Save, test it on an old email, or undo.</p></div><button class="btn" id="addRule"><i data-lucide="plus"></i>Add email type</button></div><div id="playbookList"></div></div>
       </section>
 
-      <section class="view" id="view-automations">
-        <div class="card"><div class="card-head"><div><h3>Auto-send per category</h3><p class="muted">Start in Draft. Flip to Auto once the AI gets it right.</p></div></div>
-          <div id="autoList"></div></div>
-      </section>
+      <section class="view" id="view-automations"><div class="card"><div class="card-head"><div><h3>What may send on its own</h3><p class="muted">Everything starts as a draft. You turn on auto-send one email type at a time.</p></div></div><div id="autoList"></div></div></section>
 
-      <section class="view" id="view-stores">
-        <div class="stores-top"><div id="storeBanner" style="flex:1"></div><button class="btn" id="addStoreBtn"><i data-lucide="plus"></i>Add store</button></div>
-        <div id="storeList"></div>
-      </section>
+      <section class="view" id="view-health"><div id="healthBody"></div></section>
 
-      <section class="view" id="view-integrations">
-        <div class="int-grid" id="intGrid"></div>
-      </section>
-
-      <section class="view" id="view-settings">
-        <div class="card"><div class="card-head"><h3>Guardrails</h3></div><div id="settingsForm" class="settings"></div></div>
-      </section>
+      <section class="view" id="view-settings"><div id="settingsBody"></div></section>
     </main>
   </div>
 
-  <div class="toasts" id="toasts"></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
 
-  <!-- Auth (built, hidden until CONFIG.REQUIRE_AUTH = true, or open with #login) -->
+  <!-- Login. Invite only: there is no "create account" here. -->
   <div class="auth-overlay" id="authOverlay" hidden>
     <div class="auth-card">
-      <div class="brand" style="justify-content:center"><div class="brand-logo"><i data-lucide="bot"></i></div><div><div class="brand-name">Presela</div><div class="brand-sub">Support AI</div></div></div>
+      <div class="brand" style="justify-content:center"><div class="brand-logo"><i data-lucide="bot"></i></div><div><div class="brand-name">Support AI</div><div class="brand-sub">Invite only</div></div></div>
       <h2 id="authTitle">Log in</h2>
-      <form id="authForm">
-        <input type="email" id="authEmail" placeholder="Email" required autocomplete="email" />
+      <div id="authExtra"></div>
+      <form id="authForm" autocomplete="on">
+        <input type="email" id="authEmail" placeholder="Email" autocomplete="username" />
         <input type="password" id="authPassword" placeholder="Password" autocomplete="current-password" />
+        <input type="text" id="authCode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" hidden />
         <button class="btn" type="submit" id="authSubmit" style="width:100%;justify-content:center">Log in</button>
       </form>
-      <div class="auth-links">
-        <a data-auth="signup">Create account</a><a data-auth="forgot">Forgot password?</a><a data-auth="login" hidden>Back to log in</a>
-      </div>
-      <p class="muted" id="authMsg"></p>
+      <div class="auth-links"><a data-auth="forgot">Forgot password?</a><a data-auth="login" hidden>Back to log in</a><a data-auth="demo">Look at the demo</a></div>
+      <p class="muted" id="authMsg" role="alert"></p>
     </div>
   </div>
 
-  <script src="js/config.js?v=4"></script>
-  <script src="js/data.js?v=4"></script>
-  <script src="js/backend.js?v=4"></script>
-  <script src="js/stores.js?v=4"></script>
-  <script src="js/app.js?v=4"></script>
-  <script src="js/auth.js?v=4"></script>
+  <script src="js/config.js?v=6"></script>
+  <script src="js/util.js?v=6"></script>
+  <script src="js/data.js?v=6"></script>
+  <script src="js/backend.js?v=6"></script>
+  <script src="js/demo.js?v=6"></script>
+  <script src="js/auth.js?v=6"></script>
+  <script src="js/app.js?v=6"></script>
 </body>
 </html>

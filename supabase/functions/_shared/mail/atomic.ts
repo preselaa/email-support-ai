@@ -1,8 +1,13 @@
-// Atomic Mail through its hosted MCP server (https://docs.atomicmail.ai/mcp-remote).
+// Atomic Mail FOR AGENTS, through its hosted MCP server (https://docs.atomicmail.ai/mcp-remote).
+// KEPT BUT NOT SET UP. This talks to Atomic's product for AI agents. A regular Atomic Mail inbox (like support@presela.com)
+// is a different product with no IMAP or SMTP yet, so it cannot be connected with this plug. Use Paste mode for that inbox.
+// When Atomic adds IMAP, connect it with the general plug (mail/imap.ts): no new code needed.
 // Auth is the inbox API key as a bearer token. Mail itself is standard JMAP, sent through the `jmap_request` tool.
 // NOTE: the docs don't spell out jmap_request's argument name or the reply shape, so this is defensive.
 // If the "Test connection" button shows an error, the message tells you exactly what Atomic Mail returned.
-const MCP_URL = Deno.env.get('ATOMIC_MCP_URL') ?? 'https://mcp.atomicmail.ai/mcp';
+import type { MailPlug, InEmail as SharedEmail, OutMail, FetchResult } from '../types.ts';
+import { cleanBody, cleanLine, normEmail } from '../text.ts';
+const DEFAULT_MCP_URL = 'https://mcp.atomicmail.ai/mcp';
 const USING = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission'];
 
 // deno-lint-ignore no-explicit-any
@@ -19,20 +24,19 @@ export function parseMessages(text: string): Any[] {
   return out;
 }
 
-export type InEmail = { id: string; threadId: string; messageId: string | null; references: string[] | null; subject: string; fromEmail: string; fromName: string; receivedAt: string; text: string };
 
-export class AtomicMail {
+export class AtomicMail implements MailPlug {
   private sid: string | null = null;
   private n = 0;
   private ready = false;
   private account: string | null = null;
 
-  constructor(private key: string) {
-    if (!key) throw new Error('Atomic Mail is not connected for this store (no API key).');
+  constructor(private key: string, private f: typeof fetch = fetch, private url: string = DEFAULT_MCP_URL) {
+    if (!key) throw new Error('Atomic Mail (for agents) is not connected for this store (no API key).');
   }
 
   private async post(body: unknown, expectId?: number): Promise<Any> {
-    const r = await fetch(MCP_URL, {
+    const r = await this.f(this.url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(this.sid ? { 'Mcp-Session-Id': this.sid } : {}) },
       body: JSON.stringify(body),
@@ -90,48 +94,58 @@ export class AtomicMail {
     return 'Connected. Inbox found.';
   }
 
-  async fetchNew(sinceISO: string): Promise<InEmail[]> {
+  async test(): Promise<string> { return this.ping(); }
+  async startCursor(since: Date | null): Promise<Any> { return { since: (since ?? new Date()).toISOString(), position: 0 }; }
+
+  private toEmail(e: Any): SharedEmail {
+    const raw = (e.textBody ?? []).map((p: Any) => e.bodyValues?.[p.partId]?.value ?? '').join('\n');
+    const body = cleanBody(raw, null);
+    return {
+      providerId: `atomic:${e.id}`, providerThreadId: e.threadId ?? null, messageId: e.messageId?.[0] ? `<${String(e.messageId[0]).replace(/[<>]/g, '')}>` : null,
+      inReplyTo: e.inReplyTo?.[0] ? `<${String(e.inReplyTo[0]).replace(/[<>]/g, '')}>` : null, references: (e.references ?? []).map((r: string) => `<${String(r).replace(/[<>]/g, '')}>`),
+      subject: cleanLine(e.subject, 300), fromEmail: normEmail(e.from?.[0]?.email), fromName: cleanLine(e.from?.[0]?.name, 120), replyTo: normEmail(e.replyTo?.[0]?.email) || null,
+      toEmails: (e.to ?? []).map((x: Any) => normEmail(x.email)).filter(Boolean), date: new Date(e.receivedAt), text: body.text, original: body.original, headers: {}, attachments: [],
+    };
+  }
+
+  async fetchNew(cursor: Any, limit: number): Promise<FetchResult> {
     const accountId = await this.accountId();
     const mb = await this.jmap([['Mailbox/query', { accountId, filter: { role: 'inbox' } }, 'mb']]);
     const inboxId = mb[0][1].ids[0];
+    const position = Number(cursor?.position ?? 0);
     const res = await this.jmap([
-      ['Email/query', { accountId, filter: { inMailbox: inboxId, after: sinceISO }, sort: [{ property: 'receivedAt', isAscending: true }], limit: 100 }, 'q'],
-      ['Email/get', { accountId, '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['id', 'threadId', 'messageId', 'references', 'subject', 'from', 'receivedAt', 'textBody', 'bodyValues'], fetchTextBodyValues: true }, 'g'],
+      ['Email/query', { accountId, filter: { inMailbox: inboxId, after: cursor?.since }, sort: [{ property: 'receivedAt', isAscending: true }], position, limit, calculateTotal: true }, 'q'],
+      ['Email/get', { accountId, '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['id', 'threadId', 'messageId', 'inReplyTo', 'references', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'textBody', 'bodyValues'], fetchTextBodyValues: true }, 'g'],
     ]);
-    return (res[1][1].list as Any[]).map((e) => ({
-      id: e.id, threadId: e.threadId, messageId: e.messageId?.[0] ?? null, references: e.references ?? null,
-      subject: e.subject ?? '', fromEmail: (e.from?.[0]?.email ?? '').toLowerCase(), fromName: e.from?.[0]?.name ?? '', receivedAt: e.receivedAt,
-      text: stripQuoted((e.textBody ?? []).map((p: Any) => e.bodyValues?.[p.partId]?.value ?? '').join('\n')),
-    }));
+    const list = (res[1][1].list as Any[]) ?? [];
+    const total = Number(res[0][1].total ?? position + list.length);
+    const emails = list.map((e) => this.toEmail(e));
+    const more = position + list.length < total;
+    const lastDate = emails.length ? emails[emails.length - 1].date.toISOString() : cursor?.since;
+    return { emails, cursor: more ? { since: cursor?.since, position: position + list.length } : { since: lastDate, position: 0 }, more };
   }
 
-  async send(o: { to: string; toName?: string; subject: string; text: string; inReplyTo?: string | null; references?: string[] | null; fromEmail: string; fromName: string }): Promise<string> {
+  async fetchThread(): Promise<SharedEmail[]> { return []; }
+  async disconnect(): Promise<void> {}
+
+  async send(o: OutMail): Promise<{ providerMessageId: string | null }> {
     const accountId = await this.accountId();
     const pre = await this.jmap([['Identity/get', { accountId }, 'i'], ['Mailbox/query', { accountId, filter: { role: 'sent' } }, 's']]);
     const ids = pre[0][1].list as Any[];
-    // Use the inbox's own identity (hardcoding a From address gets rejected on custom domains).
-    const identity = ids.find(x => x.email?.toLowerCase() === o.fromEmail.toLowerCase()) ?? ids[0];
+    const identity = ids.find(x => x.email?.toLowerCase() === o.from.email.toLowerCase()) ?? ids[0];
     const sentId = pre[1][1].ids?.[0];
     const res = await this.jmap([
       ['Email/set', { accountId, create: { d: {
-        from: [{ email: identity.email, name: o.fromName }], to: [{ email: o.to, name: o.toName ?? '' }],
-        subject: /^re:/i.test(o.subject) ? o.subject : 'Re: ' + o.subject,
-        inReplyTo: o.inReplyTo ? [o.inReplyTo] : null, references: o.references ?? (o.inReplyTo ? [o.inReplyTo] : null),
+        from: [{ email: identity.email, name: o.from.name }], to: [{ email: o.to.email, name: o.to.name ?? '' }], subject: o.subject,
+        messageId: [o.messageId.replace(/[<>]/g, '')], inReplyTo: o.inReplyTo ? [o.inReplyTo.replace(/[<>]/g, '')] : null, references: (o.references ?? []).map((r) => r.replace(/[<>]/g, '')),
         keywords: { $seen: true }, ...(sentId ? { mailboxIds: { [sentId]: true } } : {}),
         bodyValues: { b: { value: o.text } }, textBody: [{ partId: 'b', type: 'text/plain' }],
       } } }, 'e'],
-      ['EmailSubmission/set', { accountId, onSuccessUpdateEmail: { '#s': { 'keywords/$sent': true } }, create: { s: { identityId: identity.id, emailId: '#d' } } }, 'sub'],
+      ['EmailSubmission/set', { accountId, create: { s: { identityId: identity.id, emailId: '#d' } } }, 'sub'],
     ]);
     const created = res[0][1].created?.d;
     if (!created) throw new Error('Email not created: ' + JSON.stringify(res[0][1].notCreated));
-    const sub = res[1][1];
-    if (sub.notCreated?.s) throw new Error('Email not sent: ' + JSON.stringify(sub.notCreated.s));
-    return created.id as string;
+    if (res[1][1].notCreated?.s) throw new Error('Email not sent: ' + JSON.stringify(res[1][1].notCreated.s));
+    return { providerMessageId: `atomic:${created.id}` };
   }
-}
-
-// Remove "On ... wrote:" quoted history so the thread stays clean
-export function stripQuoted(t: string) {
-  const cut = t.search(/\n(On .+wrote:|-{2,} ?Original Message|From: .+\nSent: )/i);
-  return (cut > 0 ? t.slice(0, cut) : t).split('\n').filter(l => !l.startsWith('>')).join('\n').trim();
 }

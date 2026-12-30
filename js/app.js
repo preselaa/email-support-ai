@@ -1,501 +1,723 @@
+// The dashboard screens. One piece of code for the real app and the demo: only the backend (B) differs.
+// Rule for this whole file: anything that came from an email, a customer or the database goes through esc() before it is shown.
 (() => {
-  const D = window.SUPPORT_DATA;
-  const store = {
-    get(k, d) { try { return JSON.parse(localStorage.getItem('psa_' + k)) ?? d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem('psa_' + k, JSON.stringify(v)); } catch {} },
-  };
-  const savedCats = store.get('categories_v2', null);
-  if (savedCats) savedCats.forEach(s => { const c = D.CATEGORIES.find(x => x.id === s.id); if (c) Object.assign(c, s); else D.CATEGORIES.push(s); });
-  const B = window.Backend || {};
-  const settings = Object.assign({ repHourly: 17, repSalary: 2800, minutesPerEmail: 4, escalatePhone: '', signature: 'Presela Support', tone: 'Friendly & short', businessHoursOnly: false, autoTagVIP: true }, store.get('settings', {}));
+  const { esc, color, icon, $, $$, icons, ago, fmtDate, fmtFull, initials, usd, pct, toast, modal, formModal, copy, ls } = window.U;
+  const demo = !!sessionStorage.getItem('psa_demo') || !window.LiveBackend.enabled;
+  const B = demo ? window.DemoBackend : window.LiveBackend;
+  const S = { stores: [], store: null, role: 'agent', me: null, data: null, tickets: [], more: false, cats: [], feed: [], status: null, view: 'needs', sel: null, selCustomer: null, found: null, focus: 0 };
+  window.App = { S, B };
 
-  let paused = false, feedFilter = 'all', inboxFilter = 'all', selectedTicket = null, selectedCustomer = null, search = '';
-  const feed = [];
-  const $ = (s) => document.querySelector(s);
-  const catOf = (id) => D.CATEGORIES.find(c => c.id === id) || D.CATEGORIES[0];
-  const icons = () => window.lucide && lucide.createIcons();
-  const ago = (t) => { const s = Math.floor((Date.now() - t) / 1000); if (s < 60) return s + 's ago'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return Math.floor(s / 86400) + 'd ago'; };
-  const initials = (n) => n.split(' ').map(x => x[0]).join('').slice(0, 2).toUpperCase();
-  const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const statusTag = (s) => ({ resolved: '<span class="tag green"><i data-lucide="check"></i>Resolved</span>', pending: '<span class="tag amber"><i data-lucide="clock"></i>Draft</span>', escalated: '<span class="tag red"><i data-lucide="siren"></i>Escalated</span>', open: '<span class="tag blue">Open</span>' }[s] || '');
+  const catOf = (id) => S.cats.find((c) => c.id === id) || S.cats[0] || { id: '', name: 'Other', icon: 'tag', color: '#3b82f6', mode: 'draft' };
+  const owner = () => S.role === 'owner';
+  const fail = (e) => toast(e?.message || String(e), 'red', 'alert-triangle');
+  const STATUS = { resolved: ['green', 'check', 'Done'], pending: ['amber', 'clock', 'Draft waiting'], escalated: ['red', 'siren', 'Needs you'], open: ['blue', 'loader', 'Working on it'], skipped: ['', 'ban', 'Skipped'] };
+  const statusTag = (t) => { const s = STATUS[t.status]; if (!s) return ''; const label = t.status === 'resolved' ? ({ ai_auto: 'Sent by AI', ai_approved: 'Approved draft', you_edited: 'Edited by you', you_wrote: 'Written by you', skipped: 'Skipped by you' }[t.resolution] || 'Done') : s[2]; return `<span class="tag ${s[0]}"><i data-lucide="${s[1]}"></i>${label}</span>`; };
+  const catTag = (t) => { const c = catOf(t.category); return `<span class="tag" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i>${esc(c.name)}</span>`; };
+  const lastIn = (t) => [...t.thread].reverse().find((m) => m.from === 'customer');
+  const isBlocked = (t) => (t.flags || []).some((f) => f.level === 'block');
+  const flagList = (flags) => (flags || []).length ? `<ul class="flags">${flags.map((f) => `<li class="${f.level === 'block' ? 'block' : 'warn'}"><i data-lucide="${f.level === 'block' ? 'octagon-alert' : 'triangle-alert'}"></i><span>${esc(f.text)}</span></li>`).join('')}</ul>` : '';
 
-  // ---------- Navigation ----------
+  // ---------------- Navigation ----------------
   const TITLES = {
-    dashboard: ['Dashboard', 'Every email, every reply, in real time.'], live: ['Live Feed', 'Watch the AI work.'], inbox: ['Inbox', 'All customer emails and AI replies.'],
-    approvals: ['Approvals', 'Drafts the AI wants you to check.'], escalations: ['Escalations', 'Only what truly needs you.'], customers: ['Customers', 'Full history per customer.'],
-    analytics: ['Analytics', 'How support is performing.'], playbook: ['Playbook', 'The rules the AI follows.'], automations: ['Automations', 'Control what sends on its own.'],
-    integrations: ['Integrations', 'Everything that can plug in, now and later.'], stores: ['Stores & Keys', 'Add stores and connect each one\'s inbox, Shopify and AI.'], settings: ['Settings', 'Guardrails and limits.'],
+    needs: ['Needs You', 'Urgent first, then drafts, then to-dos and anything stuck.'], paste: ['Paste an Email', 'Works with any inbox, without connecting it.'], inbox: ['Inbox', 'Every thread, with the order and membership beside it.'],
+    live: ['Live Feed', 'Watch it work.'], customers: ['Customers', 'Full history per customer.'], dashboard: ['Dashboard', 'Today at a glance.'], analytics: ['Analytics', 'Real numbers only.'],
+    checklist: ['Setup checklist', 'What is connected and what is left.'], connect: ['Connect', 'Inbox, Shopify, Reign and AI.'], playbook: ['Playbook', 'The rules the AI follows.'], automations: ['Auto-send', 'What may send on its own.'],
+    health: ['Health', 'Is everything running?'], settings: ['Settings', 'Limits, people and alerts.'],
   };
   function go(view) {
-    document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === view));
-    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
+    if (!TITLES[view]) view = 'needs';
+    S.view = view;
+    $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
+    $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
     $('#viewTitle').textContent = TITLES[view][0]; $('#viewSub').textContent = TITLES[view][1];
-    $('#sidebar').classList.remove('open'); newSince = 0; $('#newPill')?.remove();
-    render(view);
+    $('#sidebar').classList.remove('open'); $('#newPill')?.remove(); newSince = 0;
+    render();
   }
-  document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => go(n.dataset.view)));
-  document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) go(g.dataset.goto); });
+  $$('.nav-item').forEach((n) => n.addEventListener('click', () => go(n.dataset.view)));
+  document.addEventListener('click', (e) => { const g = e.target.closest('[data-goto]'); if (g) go(g.dataset.goto); const c = e.target.closest('[data-copy]'); if (c) { e.stopPropagation(); copy(c.dataset.copy, c.dataset.label || 'text'); } });
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
-  $('#globalSearch').oninput = (e) => { search = e.target.value.toLowerCase(); if (!document.querySelector('#view-inbox.active')) go('inbox'); else renderInbox(); };
-  function setPausedUI(v, announce) {
-    paused = v;
-    $('#pauseBtn').innerHTML = paused ? '<i data-lucide="play"></i><span>Resume AI</span>' : '<i data-lucide="pause"></i><span>Pause AI</span>';
-    document.querySelector('.ai-status').classList.toggle('paused', paused);
-    document.querySelector('.ai-status b').textContent = paused ? 'AI Agent Paused' : 'AI Agent Online';
-    if (announce) { window.Stores.setPaused(paused); toast(paused ? 'AI paused. New emails just wait for you.' : 'AI resumed.', paused ? 'red' : '', paused ? 'pause' : 'play'); }
-    icons();
-  }
-  $('#pauseBtn').onclick = () => setPausedUI(!paused, true);
+  let searchTimer = null;
+  $('#globalSearch').oninput = (e) => { inboxF.q = e.target.value; inboxF.page = 1; if (S.view !== 'inbox') go('inbox'); else renderInbox(); clearTimeout(searchTimer); searchTimer = setTimeout(deepSearch, 400); };
+  async function deepSearch() { const q = inboxF.q.trim(); if (q.length < 3) { S.found = null; return; } try { S.found = await B.search(S.store.id, q); if (S.view === 'inbox') renderInbox(); } catch { /* local filter still works */ } }
 
-  function toast(msg, cls = '', icon = 'check-circle') {
-    const t = document.createElement('div'); t.className = 'toast ' + cls; t.innerHTML = `<i data-lucide="${icon}"></i><span>${msg}</span>`;
-    $('#toasts').appendChild(t); icons(); setTimeout(() => t.remove(), 3500);
+  function setPausedUI(p) {
+    $('#pauseBtn').innerHTML = p ? '<i data-lucide="play"></i><span>Resume AI</span>' : '<i data-lucide="pause"></i><span>Pause AI</span>';
+    $('.ai-status').classList.toggle('paused', p); $('.ai-status b').textContent = p ? 'AI Paused' : 'AI Online'; icons();
+  }
+  $('#pauseBtn').onclick = async () => {
+    const p = !S.store.paused;
+    if (p && !(await modal({ title: 'Pause the AI?', body: 'Nothing will be drafted or sent while paused. Every new email is still saved, and Resume drafts everything that waited.', icon: 'pause', tone: 'amber', confirm: 'Pause everything' }))) return;
+    try { const r = await B.admin({ action: 'set_paused', store_id: S.store.id, paused: p }); S.store.paused = p; setPausedUI(p); toast(p ? 'Paused. New emails are being saved.' : `Resumed.${r.caught_up?.done ? ` ${r.caught_up.done} waiting email(s) drafted.` : ''}`, p ? 'red' : '', p ? 'pause' : 'play'); if (!p) reload(); } catch (e) { fail(e); }
+  };
+
+  // ---------------- Loading ----------------
+  let loadSeq = 0, newSince = 0;
+  async function loadStore() {
+    const my = ++loadSeq; const st = S.store;
+    S.sel = null; S.selCustomer = null; S.found = null; S.status = null; inboxF.page = 1;
+    if (!st) { $('#aiStatusSub').textContent = 'No store yet'; return render(); }
+    S.role = (S.me?.stores || []).find((x) => x.store_id === st.id)?.role || 'agent';
+    $('#aiStatusSub').textContent = 'Loading ' + st.name + '…';
+    try {
+      const d = await B.load(st.id); if (my !== loadSeq) return;
+      S.data = d; S.tickets = d.tickets; S.more = d.more; S.oldest = d.oldest; S.cats = d.playbook; S.feed = d.events.slice();
+      setPausedUI(!!st.paused);
+      B.subscribe(st.id, onEvent);
+      $('#aiStatusSub').textContent = (demo ? 'Demo · ' : 'Live · ') + st.name;
+    } catch (e) { console.error(e); $('#aiStatusSub').textContent = 'Could not load'; fail(e); S.data = null; S.tickets = []; }
+    render();
+  }
+  async function reload(quiet) { if (!S.store) return; try { const d = await B.load(S.store.id); const got = new Set(d.tickets.map((x) => x.id)), keep = S.tickets.filter((t) => !got.has(t.id) && t.updated < new Date(d.oldest || 0) && ['resolved', 'skipped'].includes(t.status)); S.data = d; S.tickets = [...d.tickets, ...keep]; S.cats = d.playbook; S.feed = d.events.slice(); if (!quiet) render(); else updateBadges(); } catch (e) { if (!quiet) fail(e); } }
+  async function refreshTicket(id) { const t = await B.ticket(id); if (!t) return; const i = S.tickets.findIndex((x) => x.id === id); if (i >= 0) S.tickets[i] = t; else S.tickets.unshift(t); return t; }
+  let eventTimer = null;
+  async function onEvent(e) {
+    if (e.store_id && e.store_id !== S.store?.id) return;
+    S.feed.unshift(e); if (S.feed.length > 200) S.feed.pop();
+    if (e.type === 'escalated') toast(e.title, 'red', 'siren');
+    if (e.ticket_id) await refreshTicket(e.ticket_id).catch(() => {});
+    if (S.view === 'live') renderFeed('#liveFeed'); if (S.view === 'dashboard') renderFeed('#miniFeed', 7);
+    updateBadges();
+    // Don't move the list under the reader: show a "new" button instead of re-drawing
+    if (['needs', 'inbox', 'customers'].includes(S.view) && ['received', 'draft', 'escalated'].includes(e.type)) { newSince++; showNewPill(); }
+    clearTimeout(eventTimer); eventTimer = setTimeout(() => reload(true), 5000);
+  }
+  function showNewPill() {
+    let p = $('#newPill'); if (!p) { p = document.createElement('button'); p.id = 'newPill'; p.className = 'new-pill'; document.body.appendChild(p); }
+    p.innerHTML = `<i data-lucide="arrow-up"></i>${newSince} update${newSince === 1 ? '' : 's'} · tap to show`; p.onclick = () => { newSince = 0; p.remove(); render(); }; icons();
   }
 
-  // Custom dialog (replaces browser confirm/prompt/alert)
-  function modal({ title, body = '', icon = 'help-circle', tone = 'blue', confirm = 'Confirm', cancel = 'Cancel', input = null, inputType = 'text', details = [] }) {
-    return new Promise(resolve => {
-      const el = document.createElement('div'); el.className = 'modal-overlay';
-      el.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
-        <div class="modal-icon ${tone}"><i data-lucide="${icon}"></i></div>
-        <h3 class="modal-title">${title}</h3>${body ? `<p class="modal-body">${body}</p>` : ''}
-        ${details.length ? `<div class="modal-details">${details.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}
-        ${input !== null ? `<input type="${inputType}" class="modal-input" placeholder="${esc(input)}">` : ''}
-        <div class="modal-actions">${cancel ? `<button class="btn ghost" data-r="0">${cancel}</button>` : ''}<button class="btn ${tone === 'red' ? 'danger' : tone === 'amber' ? 'amber' : tone === 'green' ? 'green' : ''}" data-r="1">${confirm}</button></div></div>`;
-      document.body.appendChild(el); icons();
-      requestAnimationFrame(() => el.classList.add('show'));
-      const inp = el.querySelector('.modal-input'); (inp || el.querySelector('[data-r="1"]')).focus();
-      const done = (v) => { el.classList.remove('show'); setTimeout(() => el.remove(), 180); document.removeEventListener('keydown', key); resolve(v); };
-      const key = (e) => { if (e.key === 'Escape') done(input !== null ? null : false); if (e.key === 'Enter') el.querySelector('[data-r="1"]').click(); };
-      document.addEventListener('keydown', key);
-      el.onclick = (e) => { if (e.target === el) done(input !== null ? null : false); };
-      el.querySelectorAll('[data-r]').forEach(b => b.onclick = () => done(b.dataset.r === '1' ? (input !== null ? (inp.value.trim() || null) : true) : (input !== null ? null : false)));
-    });
-  }
-  window.modal = modal;
-
-  // ---------- Stats ----------
-  function stats() {
-    const today = D.tickets.filter(t => Date.now() - t.time < 86400000);
-    const resolved = today.filter(t => t.status === 'resolved').length;
-    const escalated = D.tickets.filter(t => t.status === 'escalated').length;
-    const pending = D.tickets.filter(t => t.status === 'pending').length;
-    const customers = new Set(today.map(t => t.customer.email)).size;
-    const avg = Math.round(today.reduce((a, t) => a + t.responseSec, 0) / (today.length || 1));
-    const autoRate = today.length ? (resolved / today.length * 100) : 0;
-    return { today: today.length, resolved, escalated, pending, customers, avg, autoRate };
-  }
-  function kpiHTML(s) {
-    const k = [
-      ['Emails today', s.today, 'mail', '#3b82f6', '+12%'], ['Resolved by AI', s.resolved, 'bot', '#22c55e', '+18%'],
-      ['Waiting approval', s.pending, 'clock', '#f59e0b', ''], ['Escalated', s.escalated, 'siren', '#ef4444', '-30%'],
-      ['Customers helped', s.customers, 'users', '#a855f7', '+9%'], ['Avg response', s.avg + 's', 'zap', '#06b6d4', '-40%'],
-    ];
-    return k.map(([l, v, i, c, d]) => `<div class="kpi" style="--c:${c}"><div class="kpi-top"><div class="kpi-icon"><i data-lucide="${i}"></i></div>${d ? `<span class="kpi-delta ${d.startsWith('-') ? (l === 'Escalated' || l === 'Avg response' ? 'up' : 'down') : 'up'}">${d}</span>` : ''}</div><div class="kpi-label">${l}</div><div class="kpi-value" data-count="${parseFloat(v)}">${v}</div></div>`).join('');
+  function needsCounts() {
+    const d = S.data || {}; const urgent = S.tickets.filter((t) => t.status === 'escalated'), drafts = S.tickets.filter((t) => t.status === 'pending');
+    const todos = (d.todos || []).length + (d.unsure || []).length, stuck = (d.jobs || []).filter((j) => j.status === 'stuck').length;
+    return { urgent, drafts, todos, stuck, total: urgent.length + drafts.length + todos + stuck };
   }
   function updateBadges() {
-    const s = stats();
-    $('#navInboxCount').textContent = D.tickets.length; $('#navApprovalCount').textContent = s.pending; $('#navEscCount').textContent = s.escalated;
+    const n = needsCounts(); $('#navNeeds').textContent = n.total; $('#navNeeds').className = 'badge ' + (n.urgent.length ? 'danger' : n.total ? 'warn' : '');
+    const h = S.data?.health; const bad = h ? h.mail_errors + h.stuck_jobs + h.unsure_sends + h.unsure_actions : 0; $('#navHealth').hidden = !bad; $('#navHealth').textContent = bad;
   }
 
-  // ---------- Charts ----------
-  Chart.defaults.color = '#8a91a6'; Chart.defaults.borderColor = '#252a38'; Chart.defaults.font.family = 'Inter';
-  const charts = {};
-  function chart(id, cfg) { if (charts[id]) charts[id].destroy(); charts[id] = new Chart(document.getElementById(id), cfg); }
-  const baseOpts = { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { usePointStyle: true, boxWidth: 8 } } } };
-
-  // ---------- Dashboard ----------
-  function renderDashboard() {
-    const s = stats();
-    $('#kpis').innerHTML = kpiHTML(s);
-    const totA = D.days.reduce((a, d) => a + d.automated, 0), totM = D.days.reduce((a, d) => a + d.manual, 0);
-    $('#autoRate').textContent = (totA / (totA + totM) * 100).toFixed(1) + '%';
-    chart('volumeChart', { type: 'bar', data: { labels: D.days.map(d => d.label), datasets: [
-      { label: 'Automated', data: D.days.map(d => d.automated), backgroundColor: '#3b82f6', borderRadius: 6, stack: 's' },
-      { label: 'Manual', data: D.days.map(d => d.manual), backgroundColor: '#3a4155', borderRadius: 6, stack: 's' }] },
-      options: { ...baseOpts, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true } } } });
-    const counts = D.CATEGORIES.map(c => D.tickets.filter(t => t.category === c.id).length);
-    chart('categoryChart', { type: 'doughnut', data: { labels: D.CATEGORIES.map(c => c.name), datasets: [{ data: counts, backgroundColor: D.CATEGORIES.map(c => c.color), borderWidth: 0 }] },
-      options: { ...baseOpts, cutout: '68%', plugins: { legend: { position: 'right', labels: { usePointStyle: true, boxWidth: 8, font: { size: 11 } } } } } });
-    const pc = {}; D.tickets.forEach(t => pc[t.product] = (pc[t.product] || 0) + 1);
-    const top = Object.entries(pc).sort((a, b) => b[1] - a[1]).slice(0, 6); const max = top[0]?.[1] || 1;
-    $('#productBars').innerHTML = top.map(([p, n]) => `<div class="pbar"><div class="pbar-top"><span>${esc(p)}</span><b>${n}</b></div><div class="pbar-track"><div class="pbar-fill" style="width:${n / max * 100}%"></div></div></div>`).join('');
-    const S = B.live && B.stats ? { replies: B.stats.replies_30d, hours: +B.stats.hours_saved_30d, cost: +B.stats.ai_cost_30d, saved: +B.stats.money_saved_30d }
-      : (() => { const replies = D.tickets.filter(t => t.status === 'resolved' && Date.now() - t.time < 30 * 86400000).length; const hours = replies * settings.minutesPerEmail / 60; const cost = replies * 0.01; return { replies, hours, cost, saved: hours * settings.repHourly - cost }; })();
-    $('#savings').innerHTML = `<div class="saving-big">$${Math.round(S.saved).toLocaleString()}</div><p class="muted">Saved in the last 30 days${B.live ? '' : ' (demo)'}</p>
-      <div style="margin-top:12px"><div class="saving-row"><span>Replies sent (30d)</span><b>${S.replies}</b></div>
-      <div class="saving-row"><span>Hours of work saved</span><b>${S.hours.toFixed(1)}h</b></div>
-      <div class="saving-row"><span>Rep rate used</span><b>$${settings.repHourly}/h × ${settings.minutesPerEmail} min/email</b></div>
-      <div class="saving-row"><span>AI cost</span><b>$${S.cost.toFixed(2)}</b></div></div>`;
-    renderFeed('#miniFeed', 7);
+  // ---------------- Sending, skipping ----------------
+  // a newer email came in since this was on the screen: show it, so the next try answers the right one
+  async function newer(e, t) { if (e.info?.newer) { await refreshTicket(t.id).catch(() => {}); render(); } throw e; }
+  // Copying is how a pasted email gets answered, so the reply is checked first, exactly like before a send.
+  async function copyReply(t, text) {
+    if (t.source !== 'paste') return copy(text, 'the reply');
+    try {
+      const r = await B.act({ type: 'check_reply', ticket_id: t.id, body: text });
+      if (r.blocked) return modal({ title: 'Not copied yet', body: (r.flags.find((f) => f.level === 'block') || {}).text || 'This reply says something that did not happen.', icon: 'octagon-alert', tone: 'red', confirm: 'OK', cancel: '' });
+      if (!(await copy(text, 'the reply')) && (await modal({ title: 'Checked. Copy it now?', icon: 'copy', confirm: 'Copy reply' }))) copy(text, 'the reply');
+    } catch (e) { fail(e); }
+  }
+  async function sendTicket(t, text, opts = {}) {
+    const r = await B.act({ type: t.source === 'paste' ? 'mark_sent' : 'send_reply', ticket_id: t.id, body: text, teach: !!opts.teach, for_message: t.lastInId || undefined }).catch((e) => newer(e, t));
+    await refreshTicket(t.id); if (demo) await reload(true);
+    toast(r.already ? 'That reply was already sent. Nothing was sent twice.' : t.source === 'paste' ? 'Marked as sent' : `Email sent to ${t.customer.first}`, '', 'send'); updateBadges();
+  }
+  async function skipTicket(t) {
+    if (!(await modal({ title: 'Skip this email?', body: 'No reply will be sent. It is counted as skipped, not as answered.', icon: 'x-circle', tone: 'red', confirm: 'Skip email' }))) return false;
+    await B.act({ type: 'skip', ticket_id: t.id, for_message: t.lastInId || undefined }).catch((e) => newer(e, t)); await refreshTicket(t.id); if (demo) await reload(true); toast('Skipped. No email was sent.', '', 'ban'); updateBadges(); return true;
+  }
+  async function redraft(id) { const r = await B.act({ type: 'redraft', ticket_id: id }); if (r.drafted === false) toast(r.note || 'No draft could be written.', 'red', 'alert-triangle'); else toast('New draft written', '', 'sparkles'); return r; }
+  // two taps to approve: the first tap arms the button, the second one sends
+  function armThenSend(btn, fn) {
+    if (btn.dataset.armed) { clearTimeout(+btn.dataset.armed); delete btn.dataset.armed; btn.disabled = true; return fn().catch(fail).finally(() => { btn.disabled = false; }); }
+    const old = btn.innerHTML; btn.innerHTML = '<i data-lucide="send"></i>Tap again to send'; btn.classList.add('armed'); icons();
+    btn.dataset.armed = setTimeout(() => { delete btn.dataset.armed; btn.innerHTML = old; btn.classList.remove('armed'); icons(); }, 4000);
   }
 
-  // ---------- Live feed simulation ----------
-  const FEED_TYPES = {
-    received: ['mail', 't-received'], ai: ['brain', 't-ai'], lookup: ['search', 't-lookup'], sent: ['send', 't-sent'], escalated: ['siren', 't-escalated'], draft: ['file-pen-line', 't-draft'],
+  // ---------------- Needs You ----------------
+  function draftCard(t) {
+    const m = lastIn(t), blockedNow = isBlocked(t), paste = t.source === 'paste';
+    return `<div class="approval ${t.status === 'escalated' ? 'urgent' : ''}" data-id="${esc(t.id)}" tabindex="-1">
+      <div class="approval-head"><div class="avatar" style="background:${color(t.customer.color)}">${esc(initials(t.customer.name))}</div>
+        <div style="flex:1;min-width:0"><b>${esc(t.customer.name)}</b> <span class="muted">· ${esc(t.subject)}</span>
+          <div class="ticket-tags">${catTag(t)}${t.order ? `<span class="tag green"><i data-lucide="badge-check"></i>#${esc(t.order)}</span>` : '<span class="tag"><i data-lucide="search-x"></i>No order matched</span>'}${paste ? '<span class="tag blue"><i data-lucide="clipboard-paste"></i>Pasted</span>' : ''}<span class="tag">${ago(t.updated)}</span></div></div></div>
+      ${t.escalateReason ? `<div class="why"><i data-lucide="siren"></i>${esc(t.escalateReason)}</div>` : ''}
+      <div class="msg" style="margin-bottom:8px"><p class="clamp">${esc(m ? m.text : '')}</p></div>
+      ${flagList(t.flags)}
+      ${t.draft ? `<textarea rows="5" class="reply-edit" aria-label="Reply">${esc(t.draft)}</textarea>` : '<p class="muted">No draft was written for this one. Open the thread to answer it yourself.</p>'}
+      <div class="approval-actions">
+        ${t.draft && !blockedNow ? (paste ? `<button class="btn green" data-do="copy"><i data-lucide="copy"></i>Copy reply</button><button class="btn ghost" data-do="send"><i data-lucide="check"></i>I sent it</button>` : `<button class="btn green" data-do="send"><i data-lucide="send"></i>Approve &amp; send</button>`) : ''}
+        ${blockedNow ? `<button class="btn amber" data-do="open"><i data-lucide="hand"></i>Open to do the action first</button>` : `<button class="btn ghost" data-do="open"><i data-lucide="maximize-2"></i>Open thread</button>`}
+        <button class="btn red" data-do="skip"><i data-lucide="x"></i>Skip</button></div></div>`;
+  }
+  const TODO_LABEL = { refund: 'Refund', cancel_vip: 'Cancel membership', replacement: 'Send replacement', update_address: 'Change address', refund_last_charge: 'Refund last charge', cancel_order: 'Cancel the order in Shopify', other: 'Manual step' };
+  function todoRow(a) {
+    const t = S.tickets.find((x) => x.id === a.ticket_id), unsure = a.status === 'unknown';
+    return `<div class="todo ${unsure ? 'unsure' : ''}" data-action="${esc(a.id)}"><div class="todo-ic"><i data-lucide="${unsure ? 'circle-help' : 'square'}"></i></div>
+      <div style="flex:1;min-width:0"><b>${unsure ? 'Not sure it went through: ' : 'To do: '}${esc(TODO_LABEL[a.type] || a.type)}${a.amount_cents ? ' · ' + usd(a.amount_cents) : ''}</b><p class="muted">${esc(t ? t.customer.name + ' · ' : '')}${esc(a.note || '')}</p></div>
+      <div class="row gap">${unsure ? `<button class="btn amber sm" data-act="check"><i data-lucide="search-check"></i>Check</button>` : `<button class="btn green sm" data-act="tick"><i data-lucide="check"></i>Tick off</button>`}${t ? `<button class="btn ghost sm" data-open="${esc(t.id)}">Open</button>` : ''}</div></div>`;
+  }
+  function unsureSendRow(o) {
+    return `<div class="todo unsure" data-outbox="${esc(o.id)}"><div class="todo-ic"><i data-lucide="circle-help"></i></div><div style="flex:1;min-width:0"><b>Not sure this reply went out</b><p class="muted">To ${esc(o.to_email)} · ${esc(o.subject)}. Look in the Sent folder of the inbox, then pick one.</p></div>
+      <div class="row gap"><button class="btn green sm" data-ob="sent">It was sent</button><button class="btn amber sm" data-ob="resend">Send again</button><button class="btn ghost sm" data-open="${esc(o.ticket_id)}">Open</button></div></div>`;
+  }
+  function renderNeeds() {
+    const n = needsCounts(), d = S.data || {}, el = $('#needsList');
+    const stuckJobs = (d.jobs || []).filter((j) => j.status === 'stuck'), waiting = (d.jobs || []).filter((j) => j.status === 'waiting');
+    const reasons = { paused: 'the AI is paused', no_ai_key: 'no AI key is set', ai_limit: 'the monthly AI limit was reached' };
+    const waitWhy = [...new Set(waiting.map((j) => reasons[j.wait_reason] || 'they are waiting'))].join(', ');
+    $('#needsSummary').textContent = n.total ? `${n.urgent.length} urgent · ${n.drafts.length} draft${n.drafts.length === 1 ? '' : 's'} · ${n.todos} to-do${n.todos === 1 ? '' : 's'}${n.stuck ? ` · ${n.stuck} stuck` : ''}` : '';
+    $('#approveAll').hidden = !n.drafts.length;
+    const sec = (title, ic, html) => (html ? `<h3 class="sec"><i data-lucide="${ic}"></i>${title}</h3>${html}` : '');
+    const working = S.tickets.filter((t) => t.status === 'open' && Date.now() - t.updated > 10 * 60000 && !waiting.some((j) => j.ticket_id === t.id) && !stuckJobs.some((j) => j.ticket_id === t.id));
+    el.innerHTML = [
+      waiting.length ? `<div class="action-box"><i data-lucide="hourglass"></i><div style="flex:1"><b>${waiting.length} email${waiting.length === 1 ? ' is' : 's are'} saved and waiting</b> because ${esc(waitWhy)}. Nothing is lost.</div><button class="btn ghost sm" data-goto="${waiting.some((j) => j.wait_reason === 'no_ai_key') ? 'connect' : 'settings'}">Fix it</button></div>` : '',
+      sec('Urgent', 'siren', n.urgent.map(draftCard).join('')),
+      sec('Drafts to approve', 'file-pen-line', n.drafts.map(draftCard).join('')),
+      sec('To-dos', 'list-todo', (d.unsure || []).map(unsureSendRow).join('') + (d.todos || []).map(todoRow).join('')),
+      sec('Stuck', 'alert-triangle', (stuckJobs.length > 1 ? `<button class="btn amber sm" data-retryall="1" style="margin-bottom:8px"><i data-lucide="refresh-cw"></i>Try all ${stuckJobs.length} again</button>` : '') + stuckJobs.map((j) => { const t = S.tickets.find((x) => x.id === j.ticket_id); return `<div class="todo unsure"><div class="todo-ic"><i data-lucide="alert-triangle"></i></div><div style="flex:1;min-width:0"><b>${esc(t ? t.customer.name + ' · ' + t.subject : 'An email')}</b><p class="muted">The draft could not be written after ${j.attempts} tries. ${esc(j.last_error || '')}</p></div><div class="row gap"><button class="btn amber sm" data-redraft="${esc(j.ticket_id)}">Try again</button><button class="btn ghost sm" data-open="${esc(j.ticket_id)}">Open</button></div></div>`; }).join('')
+        + working.map((t) => `<div class="todo"><div class="todo-ic"><i data-lucide="loader"></i></div><div style="flex:1;min-width:0"><b>${esc(t.customer.name)} · ${esc(t.subject)}</b><p class="muted">Saved ${ago(t.updated)}, still being worked on.</p></div><button class="btn ghost sm" data-open="${esc(t.id)}">Open</button></div>`).join('')),
+    ].join('') || `<div class="empty" style="padding:50px"><i data-lucide="party-popper"></i><p><b>All caught up.</b></p><p class="muted">${S.tickets.length ? 'Nothing needs you right now. New emails will show up here on their own.' : (S.status?.connections?.length || demo ? 'No emails yet. When a customer writes, their email and a draft reply appear here.' : 'No emails yet. Connect an inbox, or use Paste an Email to try it now.')}</p>${!S.tickets.length && !demo ? '<div class="row gap" style="justify-content:center;margin-top:12px"><button class="btn" data-goto="checklist">Open the setup checklist</button><button class="btn ghost" data-goto="paste">Paste an email</button></div>' : ''}</div>`;
+    S.focus = Math.min(S.focus, Math.max(0, $$('#needsList .approval').length - 1)); markFocus(false); icons();
+  }
+  const cards = () => $$('#needsList .approval');
+  function markFocus(scroll = true) { cards().forEach((c, i) => c.classList.toggle('focus', i === S.focus)); if (scroll) cards()[S.focus]?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  $('#needsList').addEventListener('click', async (e) => {
+    const open = e.target.closest('[data-open]'); if (open) { S.sel = open.dataset.open; inboxF.status = 'all'; return go('inbox'); }
+    const rd = e.target.closest('[data-redraft]'); if (rd) { rd.disabled = true; return redraft(rd.dataset.redraft).then(() => reload()).catch(fail); }
+    const all = e.target.closest('[data-retryall]'); if (all) { all.disabled = true; return B.admin({ action: 'retry_stuck', store_id: S.store.id }).then((r) => { toast(`${r.retried} email${r.retried === 1 ? '' : 's'} back in line, ${r.jobs?.done ?? 0} drafted so far.`, '', 'refresh-cw'); return reload(); }).catch(fail); }
+    const ab = e.target.closest('[data-act]'); if (ab) { const id = ab.closest('[data-action]').dataset.action; ab.disabled = true; return B.act({ type: ab.dataset.act, action_id: id }).then((r) => { toast(r.message || (r.status === 'done_manual' ? 'Ticked off' : 'Checked'), r.ok === false ? 'red' : '', 'check'); return reload(); }).catch(fail).finally(() => (ab.disabled = false)); }
+    const ob = e.target.closest('[data-ob]'); if (ob) { const id = ob.closest('[data-outbox]').dataset.outbox; ob.disabled = true; return B.act({ type: 'outbox_resolve', outbox_id: id, choice: ob.dataset.ob }).then(() => { toast(ob.dataset.ob === 'sent' ? 'Recorded as sent' : 'Sent again', '', 'send'); return reload(); }).catch(fail); }
+    const b = e.target.closest('[data-do]'); if (!b) { const c = e.target.closest('.approval'); if (c) { S.focus = cards().indexOf(c); markFocus(false); } return; }
+    const card = b.closest('.approval'), t = S.tickets.find((x) => x.id === card.dataset.id); if (!t) return;
+    const text = $('.reply-edit', card)?.value ?? t.draft;
+    if (b.dataset.do === 'open') { S.sel = t.id; inboxF.status = 'all'; return go('inbox'); }
+    if (b.dataset.do === 'copy') return copyReply(t, text);
+    if (b.dataset.do === 'skip') return skipTicket(t).then((ok) => ok && renderNeeds()).catch(fail);
+    if (b.dataset.do === 'send') armThenSend(b, () => sendTicket(t, text).then(renderNeeds));
+  });
+  $('#approveAll').onclick = async () => {
+    const drafts = S.tickets.filter((t) => t.status === 'pending' && t.draft && t.source !== 'paste'), clean = drafts.filter((t) => !(t.flags || []).length);
+    if (!clean.length) return toast('No clean drafts to send. The ones left each need a look.', '', 'info');
+    if (!(await modal({ title: `Send ${clean.length} draft${clean.length === 1 ? '' : 's'}?`, body: `Each one is really sent, as written. Refunds and cancels are NOT run.${drafts.length > clean.length ? ` ${drafts.length - clean.length} draft(s) with a warning are left for you to check.` : ''}`, icon: 'check-check', tone: 'green', confirm: `Send ${clean.length} email${clean.length === 1 ? '' : 's'}` }))) return;
+    $('#approveAll').disabled = true;
+    try {
+      const r = await B.act({ type: 'approve_all', store_id: S.store.id }); await reload();
+      if (r.left) toast(`${r.left} more ${r.left === 1 ? 'draft is' : 'drafts are'} still waiting. Press the button again to go on.`, '', 'info');
+      if (r.failed.length || r.held.length) await modal({ title: `${r.sent} sent · ${r.failed.length} failed · ${r.held.length} held back`, icon: r.failed.length ? 'alert-triangle' : 'check-check', tone: r.failed.length ? 'red' : 'amber', confirm: 'OK', cancel: '', wide: true,
+        html: `<div class="modal-details">${[...r.failed.map((x) => ['Failed', x]), ...r.held.map((x) => ['Held back', x])].map(([k, x]) => `<div><span>${k}: ${esc(x.who)}</span><b>${esc(x.why)}</b></div>`).join('')}</div><p class="muted">Failed and held-back drafts are still under Needs You.</p>` });
+      else toast(`${r.sent} email${r.sent === 1 ? '' : 's'} sent`, '', 'send');
+    } catch (e) { fail(e); }
+    $('#approveAll').disabled = false;
   };
-  function pushFeed(type, title, sub, t) { feed.unshift({ type, title, sub, time: Date.now(), ticket: t?.id }); if (feed.length > 200) feed.pop(); }
-  function renderFeed(sel, limit = 100) {
-    const el = $(sel); if (!el) return;
-    const items = feed.filter(f => sel === '#miniFeed' || feedFilter === 'all' || f.type === feedFilter).slice(0, limit);
-    el.innerHTML = items.map((f, i) => { const [ic, cls] = FEED_TYPES[f.type]; return `<li class="feed-item ${i === 0 && Date.now() - f.time < 2000 ? 'new' : ''}"><div class="feed-icon ${cls}"><i data-lucide="${ic}"></i></div><div class="feed-body"><div class="feed-title">${f.title}</div><div class="feed-sub">${esc(f.sub)}</div></div><div class="feed-time">${ago(f.time)}</div></li>`; }).join('') || '<li class="muted">Waiting for emails…</li>';
+  // Shortcuts: next, back, approve, edit, skip, open
+  document.addEventListener('keydown', (e) => {
+    if (S.view !== 'needs' || e.metaKey || e.ctrlKey || e.altKey || $('.modal-overlay')) return;
+    if (e.target.matches('input, textarea, select')) { if (e.key === 'Escape') e.target.blur(); return; }
+    const list = cards(), card = list[S.focus], k = e.key.toLowerCase(); if (!list.length) return;
+    if (k === 'j') { S.focus = Math.min(list.length - 1, S.focus + 1); markFocus(); }
+    else if (k === 'k') { S.focus = Math.max(0, S.focus - 1); markFocus(); }
+    else if (k === 'a') $('[data-do="send"]', card)?.click();
+    else if (k === 'e') { e.preventDefault(); $('.reply-edit', card)?.focus(); }
+    else if (k === 's') $('[data-do="skip"]', card)?.click();
+    else if (k === 'o') $('[data-do="open"]', card)?.click();
+  });
+
+  // ---------------- Paste an Email ----------------
+  $('#pasteClear').onclick = () => { $('#pasteText').value = ''; $('#pasteEmail').value = ''; $('#pasteSubject').value = ''; $('#pasteResult').innerHTML = '<div class="empty"><i data-lucide="mail-question"></i><p>The order, membership and reply will show here.</p></div>'; icons(); };
+  $('#pasteGo').onclick = async () => {
+    const text = $('#pasteText').value; if (text.trim().length < 3) return toast('Paste the customer\'s email first.', 'red', 'clipboard-x');
+    const btn = $('#pasteGo'); btn.disabled = true; $('#pasteResult').innerHTML = '<div class="empty"><i data-lucide="loader"></i><p>Looking up the order and writing the reply…</p></div>'; icons();
+    try {
+      const r = await B.admin({ action: 'paste', store_id: S.store.id, text, customer_email: $('#pasteEmail').value.trim(), subject: $('#pasteSubject').value.trim() });
+      const t = (await refreshTicket(r.ticket_id)) || S.tickets.find((x) => x.id === r.ticket_id);
+      renderPasteResult(t, r.note);
+    } catch (e) { $('#pasteResult').innerHTML = `<div class="empty"><i data-lucide="alert-triangle"></i><p>${esc(e.message)}</p></div>`; if (e.info?.need_email) $('#pasteEmail').focus(); icons(); }
+    btn.disabled = false;
+  };
+  function renderPasteResult(t, note) {
+    const el = $('#pasteResult'); if (!t) { el.innerHTML = '<div class="empty"><i data-lucide="alert-triangle"></i><p>Saved, but it could not be shown. Look under Inbox.</p></div>'; return icons(); }
+    el.innerHTML = `<div class="card-head"><div><h3>${esc(t.customer.email)}</h3><div class="ticket-tags">${catTag(t)}${statusTag(t)}</div></div></div>
+      ${note ? `<div class="action-box"><i data-lucide="info"></i><div>${esc(note)}</div></div>` : ''}${factsPanel(t)}${flagList(t.flags)}
+      ${t.draft ? `<div class="reply-box"><div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> Reply. Edit it if needed, then copy it into your inbox.</div><textarea rows="9" class="reply-edit" id="pasteReply">${esc(t.draft)}</textarea>
+        <div class="approval-actions"><button class="btn green" id="pasteCopy"><i data-lucide="copy"></i>Copy reply</button>${isBlocked(t) ? '' : '<button class="btn ghost" id="pasteSent"><i data-lucide="check"></i>I sent it</button>'}<button class="btn ghost" id="pasteOpen"><i data-lucide="maximize-2"></i>Open thread</button></div></div>` : `<button class="btn ghost" id="pasteOpen"><i data-lucide="maximize-2"></i>Open thread</button>`}`;
+    if ($('[data-link-order]', el)) $('[data-link-order]', el).onclick = () => linkOrder(t, () => renderPasteResult(S.tickets.find((x) => x.id === t.id) || t));
+    if ($('#pasteCopy')) $('#pasteCopy').onclick = () => copyReply(t, $('#pasteReply').value);
+    if ($('#pasteSent')) $('#pasteSent').onclick = () => sendTicket(t, $('#pasteReply').value).then(() => { $('#pasteSent')?.remove(); }).catch(fail);
+    $('#pasteOpen').onclick = () => { S.sel = t.id; inboxF.status = 'all'; go('inbox'); };
     icons();
   }
-  document.querySelectorAll('#feedFilters .chip').forEach(c => c.onclick = () => { document.querySelectorAll('#feedFilters .chip').forEach(x => x.classList.remove('active')); c.classList.add('active'); feedFilter = c.dataset.f; renderFeed('#liveFeed'); });
 
-  function simulateEmail() {
-    const t = D.makeTicket(0); t.status = 'open'; D.tickets.unshift(t);
-    const c = catOf(t.category);
-    pushFeed('received', `Email received from ${t.customer.name}`, `"${t.subject}"`, t); refreshLive();
-    if (paused) { pushFeed('draft', 'Queued. AI is paused', `${t.customer.name} · waiting for you`, t); refreshLive(true); return; }
-    const stillOn = (fn) => () => { if (!paused) fn(); };
-    setTimeout(stillOn(() => { pushFeed('ai', `Categorized: ${c.name}`, `Confidence ${(t.confidence * 100).toFixed(0)}% · sentiment ${t.sentiment}`, t); refreshLive(); }), 1200);
-    setTimeout(stillOn(() => { pushFeed('lookup', `Found order #${t.order}`, `${t.product} · $${t.amount} · in transit, ETA Dec 24`, t); refreshLive(); }), 2400);
-    setTimeout(() => {
-      if (paused) { pushFeed('draft', 'Stopped. AI is paused', t.customer.name, t); refreshLive(true); return; }
-      if (c.mode === 'draft' || c.action) { t.status = 'pending'; pushFeed('draft', `Draft ready for approval`, `${t.customer.name} · ${c.name}`, t); }
-      else if (c.mode === 'human' || t.sentiment === 'angry') { t.status = 'escalated'; pushFeed('escalated', `Escalated to you: ${c.name}`, `${t.customer.name} · "${t.subject}"`, t); toast(`Escalated: ${t.customer.name}`, 'red', 'siren'); }
-      else { t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() }); pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t); toast(`Email sent to ${t.customer.name}`, '', 'send'); }
-      refreshLive(true);
-    }, 3800);
+  // ---------------- Facts beside the thread: customer, order, membership, past refunds ----------------
+  function factsPanel(t) {
+    const f = t.facts || {}, o = t.orderVerified ? f.order : null, m = f.membership, past = f.pastActions || [];
+    const row = (l, v) => `<div class="ctx"><div class="ctx-l">${l}</div><div class="ctx-v">${v}</div></div>`;
+    const orderHtml = o ? row('<i data-lucide="shopping-bag"></i>Order', `${esc(o.name)} · $${esc(o.total)}`) + row('<i data-lucide="package"></i>Item', esc(o.product)) + row('<i data-lucide="truck"></i>Status', `${esc(String(o.fulfillment || '').toLowerCase().replace(/_/g, ' '))}${o.trackingUrl && /^https?:\/\//.test(o.trackingUrl) ? ` · <a class="link" href="${esc(o.trackingUrl)}" target="_blank" rel="noopener noreferrer">tracking</a>` : ''}`) + row('<i data-lucide="map-pin"></i>Ships to', esc(o.address || '—'))
+      : row('<i data-lucide="search-x"></i>Order', f.orderMismatch ? 'They gave an order number that belongs to a different email address. Nothing about it is shared.' : 'No order found for this email address.') + (owner() && t.status !== 'resolved' && t.customer.email && !demo ? '<button class="btn ghost sm" data-link-order="1"><i data-lucide="link"></i>Link an order…</button>' : '');
+    const subs = m?.memberships || [];
+    const memHtml = m ? row('<i data-lucide="crown"></i>Membership', subs.length ? subs.map((s) => `${esc(s.status || '?')}${s.price ? ' · ' + usd(s.price.amount) : ''}${s.status === 'active' && s.nextBillingAt ? ' · next charge ' + esc(fmtDate(s.nextBillingAt)) : ''}`).join('<br>') : 'None')
+      + row('<i data-lucide="receipt"></i>Charges', (m.charges || []).slice(0, 4).map((c) => `${esc(fmtDate(c.createdAt))} · ${c.total ? usd(c.total.amount) : '—'}${c.refunded ? ` <span class="tag green">refunded ${usd(c.refunded.amount)}</span>` : ''}${c.chargedBack ? ' <span class="tag red">disputed</span>' : ''}`).join('<br>') || 'None')
+      : '';
+    const pastHtml = past.length ? row('<i data-lucide="history"></i>Done before', past.map((a) => `${esc(TODO_LABEL[a.type] || a.type)}${a.amountCents ? ' ' + usd(a.amountCents) : ''} · ${esc(fmtDate(a.at))}`).join('<br>')) : '';
+    return `<div class="context-box facts">${row('<i data-lucide="user"></i>Customer', `${esc(t.customer.name)}<br><span class="muted">${esc(t.customer.email)}</span>`)}${orderHtml}${memHtml}${pastHtml}</div>`;
   }
-  let newSince = 0;
-  function showNewPill(view) {
-    let pill = $('#newPill');
-    if (!pill) { pill = document.createElement('button'); pill.id = 'newPill'; pill.className = 'new-pill'; document.body.appendChild(pill); }
-    pill.innerHTML = `<i data-lucide="arrow-up"></i>${newSince} new email${newSince === 1 ? '' : 's'} · tap to load`;
-    pill.onclick = () => { newSince = 0; pill.remove(); render(document.querySelector('.view.active').id.replace('view-', '')); };
-    icons();
-  }
-  function refreshLive(full) {
-    updateBadges();
-    const active = document.querySelector('.view.active').id.replace('view-', '');
-    if (active === 'live') renderFeed('#liveFeed');
-    if (active === 'dashboard') { renderFeed('#miniFeed', 7); if (full) $('#kpis').innerHTML = kpiHTML(stats()); icons(); }
-    // Don't move the list under you: show a "new emails" button instead of re-rendering
-    if (full && ['inbox', 'approvals', 'escalations', 'customers'].includes(active)) { newSince++; showNewPill(active); }
-  }
-  function seedFeed() {
-    feed.length = 0;
-    D.tickets.slice(0, 25).reverse().forEach(t => {
-      pushFeed('received', `Email received from ${t.customer.name}`, `"${t.subject}"`, t);
-      if (t.status === 'resolved') pushFeed('sent', `Email sent to ${t.customer.name} (${t.responseSec}s)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
-      if (t.status === 'escalated') pushFeed('escalated', `Escalated to you: ${catOf(t.category).name}`, t.customer.name, t);
-      if (t.status === 'pending') pushFeed('draft', 'Draft ready for approval', t.customer.name, t);
-    });
-    feed.forEach((f, i) => f.time = Date.now() - i * 70000);
-  }
-  seedFeed();
-  const simTimer = setInterval(() => { if (!B.live && window.Stores.current()?.id === 'demo' && Math.random() < .8) simulateEmail(); }, 25000);
-  setInterval(() => { const a = document.querySelector('.view.active').id; if (a === 'view-live') renderFeed('#liveFeed'); }, 15000);
 
-  // ---------- Inbox ----------
-  const inboxF = { q: '', date: 'all', from: '', to: '', status: 'all', cat: 'all', page: 1, size: 10 };
+  // They bought with a different address than they write from. The owner can vouch for the order by hand.
+  async function linkOrder(t, rerender) {
+    const v = await formModal({ title: 'Link an order', icon: 'link', confirm: 'Link it', intro: `Only do this when you are sure the person writing from <b>${esc(t.customer.email)}</b> may know about this order. The reply can then use its items, tracking and address.`, fields: [{ key: 'n', label: 'Order number', plain: 'The order number', placeholder: '#48213', required: true }] });
+    if (!v) return;
+    try { const r = await B.admin({ action: 'link_order', store_id: S.store.id, ticket_id: t.id, order_number: v.n }); toast(`Linked ${r.order.name} (bought with ${r.order.email || 'no email'}). Writing a new draft…`, '', 'link'); await redraft(t.id); await refreshTicket(t.id); rerender(); } catch (e) { fail(e); }
+  }
+
+  // ---------------- Inbox ----------------
+  const inboxF = { q: '', date: 'all', from: '', to: '', status: 'active', cat: 'all', page: 1, size: 10 };
   function pager(el, total, st, rerender) {
     const pages = Math.max(1, Math.ceil(total / st.size)); if (st.page > pages) st.page = pages;
     el.innerHTML = total <= st.size ? '' : `<button class="btn ghost sm" data-p="-1" ${st.page <= 1 ? 'disabled' : ''}><i data-lucide="chevron-left"></i>Prev</button><span>Page ${st.page} of ${pages}</span><button class="btn ghost sm" data-p="1" ${st.page >= pages ? 'disabled' : ''}>Next<i data-lucide="chevron-right"></i></button>`;
-    el.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { st.page += +b.dataset.p; rerender(); el.closest('.list-card').scrollTop = 0; window.scrollTo({ top: 0 }); });
+    $$('[data-p]', el).forEach((b) => (b.onclick = () => { st.page += +b.dataset.p; rerender(); window.scrollTo({ top: 0 }); }));
   }
   const sizeSelect = (id) => `<select id="${id}" title="Per page"><option value="10">10 / page</option><option value="50">50 / page</option><option value="100">100 / page</option></select>`;
-  function copy(text, label) {
-    (navigator.clipboard?.writeText(text) || Promise.reject()).then(() => toast(`Copied ${label}: ${text}`, '', 'copy'))
-      .catch(() => { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast(`Copied ${label}: ${text}`, '', 'copy'); });
-  }
-  document.addEventListener('click', e => { const b = e.target.closest('[data-copy]'); if (b) { e.stopPropagation(); copy(b.dataset.copy, b.dataset.label); } });
   function inDate(t) {
     const age = Date.now() - t.time;
     if (inboxF.date === 'today') return new Date(t.time).toDateString() === new Date().toDateString();
-    if (inboxF.date === '7') return age < 7 * 86400000;
-    if (inboxF.date === '30') return age < 30 * 86400000;
-    if (inboxF.date === 'custom') {
-      if (inboxF.from && t.time < new Date(inboxF.from + 'T00:00')) return false;
-      if (inboxF.to && t.time > new Date(inboxF.to + 'T23:59:59')) return false;
-    }
+    if (inboxF.date === '7') return age < 7 * 86400000; if (inboxF.date === '30') return age < 30 * 86400000;
+    if (inboxF.date === 'custom') { if (inboxF.from && t.time < new Date(inboxF.from + 'T00:00')) return false; if (inboxF.to && t.time > new Date(inboxF.to + 'T23:59:59')) return false; }
     return true;
   }
   function renderInbox() {
     const bar = $('#inboxFilters');
-    if (!bar.dataset.built) {
-      bar.dataset.built = 1; bar.className = 'filters';
-      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="inboxQ" placeholder="Name, email, order #, words…"></div>
+    if (!bar.dataset.built || bar.dataset.cats !== String(S.cats.length)) {
+      bar.dataset.built = 1; bar.dataset.cats = String(S.cats.length);
+      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="inboxQ" placeholder="Name, email, order #, words…" value="${esc(inboxF.q)}"></div>
         <div class="filter-row">
           <select id="fDate"><option value="all">All dates</option><option value="today">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="custom">Pick dates…</option></select>
-          <select id="fStatus"><option value="all">All status</option><option value="pending">Needs you</option><option value="escalated">Escalated</option><option value="resolved">Done</option></select>
-          <select id="fCat"><option value="all">All types</option>${D.CATEGORIES.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
-          ${sizeSelect('fSize')}
-        </div>
-        <div class="filter-row" id="customDates" style="display:none"><input type="date" id="fFrom"><input type="date" id="fTo"></div>
-        <div class="muted" id="inboxCount"></div>`;
-      $('#inboxQ').oninput = e => { inboxF.q = e.target.value.toLowerCase(); renderInbox(); };
-      $('#fDate').onchange = e => { inboxF.date = e.target.value; $('#customDates').style.display = inboxF.date === 'custom' ? 'flex' : 'none'; renderInbox(); };
-      $('#fStatus').onchange = e => { inboxF.status = e.target.value; renderInbox(); };
-      $('#fCat').onchange = e => { inboxF.cat = e.target.value; renderInbox(); };
-      $('#fFrom').onchange = e => { inboxF.from = e.target.value; renderInbox(); };
-      $('#fTo').onchange = e => { inboxF.to = e.target.value; renderInbox(); };
-      $('#fSize').onchange = e => { inboxF.size = +e.target.value; renderInbox(); };
-      bar.querySelectorAll('input,select').forEach(i => i.addEventListener(i.tagName === 'INPUT' && i.type !== 'date' ? 'input' : 'change', () => { inboxF.page = 1; }, true));
+          <select id="fStatus"><option value="active">Everything but skipped</option><option value="pending">Drafts waiting</option><option value="escalated">Needs you</option><option value="open">Working on it</option><option value="resolved">Done</option><option value="skipped">Skipped (auto-replies, bounces…)</option><option value="all">All</option></select>
+          <select id="fCat"><option value="all">All types</option>${S.cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>${sizeSelect('fSize')}</div>
+        <div class="filter-row" id="customDates" style="display:none"><input type="date" id="fFrom"><input type="date" id="fTo"></div><div class="muted" id="inboxCount"></div>`;
+      $('#inboxQ').oninput = (e) => { inboxF.q = e.target.value; inboxF.page = 1; renderInbox(); clearTimeout(searchTimer); searchTimer = setTimeout(deepSearch, 400); };
+      const on = (id, key, fn) => ($(id).onchange = (e) => { inboxF[key] = fn ? fn(e.target.value) : e.target.value; inboxF.page = 1; renderInbox(); });
+      on('#fDate', 'date'); on('#fStatus', 'status'); on('#fCat', 'cat'); on('#fFrom', 'from'); on('#fTo', 'to'); on('#fSize', 'size', Number);
     }
-    const q = inboxF.q || search;
-    const list = D.tickets.filter(t => (inboxF.status === 'all' || t.status === inboxF.status) && (inboxF.cat === 'all' || t.category === inboxF.cat) && inDate(t) &&
-      (!q || (t.customer.name + t.subject + t.order + t.customer.email + t.product + t.thread.map(m => m.text).join(' ')).toLowerCase().includes(q)));
-    $('#inboxCount').textContent = `${list.length} email${list.length === 1 ? '' : 's'}`;
+    $('#fStatus').value = inboxF.status; $('#customDates').style.display = inboxF.date === 'custom' ? 'flex' : 'none';
+    const q = inboxF.q.trim().toLowerCase();
+    let pool = S.tickets; if (q.length >= 3 && S.found) { const have = new Set(pool.map((t) => t.id)); pool = [...pool, ...S.found.filter((t) => !have.has(t.id))]; }
+    const list = pool.filter((t) => (inboxF.status === 'all' || (inboxF.status === 'active' ? t.status !== 'skipped' : t.status === inboxF.status)) && (inboxF.cat === 'all' || t.category === inboxF.cat) && inDate(t) &&
+      (!q || (t.customer.name + ' ' + t.subject + ' ' + t.order + ' ' + t.customer.email + ' ' + t.product + ' ' + t.thread.map((m) => m.text).join(' ')).toLowerCase().includes(q))).sort((a, b) => b.updated - a.updated);
+    $('#inboxCount').textContent = `${list.length} thread${list.length === 1 ? '' : 's'}${S.more ? ' loaded so far' : ''}`;
     pager($('#inboxPager'), list.length, inboxF, renderInbox);
-    $('#ticketList').innerHTML = list.slice((inboxF.page - 1) * inboxF.size, inboxF.page * inboxF.size).map(t => { const c = catOf(t.category); return `<li class="ticket ${selectedTicket === t.id ? 'active' : ''}" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${fmtDate(t.time)}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}</div></li>`; }).join('') || '<li class="muted" style="padding:12px">No emails match.</li>';
-    document.querySelectorAll('#ticketList .ticket').forEach(el => el.onclick = () => { selectedTicket = el.dataset.id; renderInbox(); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' }); });
-    const t = D.tickets.find(x => x.id === selectedTicket);
-    $('#ticketDetail').innerHTML = t ? ticketDetail(t) : '<div class="empty"><i data-lucide="mail-open"></i><p>Tap an email to see the whole thread</p></div>';
-    if (t) bindTicketActions(t, '#ticketDetail', renderInbox);
+    $('#ticketList').innerHTML = list.slice((inboxF.page - 1) * inboxF.size, inboxF.page * inboxF.size).map((t) => `<li class="ticket ${S.sel === t.id ? 'active' : ''}" data-id="${esc(t.id)}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${esc(fmtDate(t.updated))}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags">${t.status === 'skipped' ? `<span class="tag">${esc(t.skipReason || 'Skipped')}</span>` : catTag(t) + statusTag(t)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}${t.thread.some((m) => m.attachments?.length) ? '<span class="tag"><i data-lucide="paperclip"></i></span>' : ''}</div></li>`).join('')
+      || `<li class="empty" style="padding:26px"><i data-lucide="inbox"></i><p>${S.tickets.length ? 'No threads match. Clear the search or change the filters.' : 'No emails yet. Connect an inbox on the Connect page, or try Paste an Email.'}</p></li>`;
+    $$('#ticketList .ticket').forEach((el) => (el.onclick = () => { S.sel = el.dataset.id; renderInbox(); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' }); }));
+    $('#inboxOlder').innerHTML = S.more ? '<button class="btn ghost sm" id="olderBtn" style="width:100%;justify-content:center;margin-top:8px"><i data-lucide="history"></i>Load older emails</button>' : '';
+    if (S.more) $('#olderBtn').onclick = async () => { try { const r = await B.loadOlder(S.store.id, S.oldest); const have = new Set(S.tickets.map((t) => t.id)); if (r.tickets.length) S.oldest = r.tickets[r.tickets.length - 1].updated.toISOString(); S.tickets.push(...r.tickets.filter((t) => !have.has(t.id))); S.more = r.more; renderInbox(); } catch (e) { fail(e); } };
+    const t = pool.find((x) => x.id === S.sel);
+    showDetail($('#ticketDetail'), t, renderInbox);
     icons();
   }
-  const fmtDate = (d) => { d = new Date(d); const today = new Date().toDateString() === d.toDateString(); return today ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
-  const fmtFull = (d) => new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  // ---------------- Thread detail ----------------
   const openThreads = new Set();
+  function attachmentsHtml(m) {
+    if (!m.attachments?.length) return '';
+    return `<div class="atts">${m.attachments.map((a) => a.saved ? `<button class="att" data-att="${esc(a.id)}" data-img="${a.isImage ? 1 : ''}"><i data-lucide="${a.isImage ? 'image' : 'file-text'}"></i><span>${esc(a.filename)}</span><small>${Math.max(1, Math.round((a.size || 0) / 1024))} KB</small></button>` : `<span class="att off" title="This file type is not kept, for safety. Only its name is shown."><i data-lucide="file-x"></i><span>${esc(a.filename)}</span><small>not kept</small></span>`).join('')}</div>`;
+  }
   function renderThread(t) {
-    const msgs = t.thread, n = msgs.length, fromCust = msgs.filter(m => m.from === 'customer').length;
-    const last = msgs[n - 1], expanded = openThreads.has(t.id) || n <= 4;
-    const waiting = last.from === 'customer';
-    const summary = `<div class="thread-summary">
-      <div class="ts-item"><i data-lucide="mail"></i><b>${n}</b> message${n === 1 ? '' : 's'}</div>
-      <div class="ts-item"><i data-lucide="user"></i>${fromCust} from customer</div>
-      <div class="ts-item"><i data-lucide="reply"></i>${n - fromCust} from you</div>
-      <div class="ts-item"><i data-lucide="calendar"></i>Started ${fmtDate(msgs[0].time)}</div>
-      <div class="ts-status ${waiting ? 'wait' : 'ok'}"><i data-lucide="${waiting ? 'hourglass' : 'check-circle-2'}"></i>${waiting ? 'Waiting on you' : 'You replied last'}</div>
-      ${n > 4 ? `<button class="ts-toggle" data-thread-toggle="${t.id}">${expanded ? 'Collapse' : 'Expand all'}</button>` : ''}</div>`;
-    const card = (m, i) => {
-      const us = m.from === 'us';
-      return `<div class="tmsg ${us ? 'us' : 'cust'} ${i === n - 1 ? 'latest' : ''}">
-        <div class="tmsg-dot">${us ? '<i data-lucide="store"></i>' : initials(t.customer.name)}</div>
-        <div class="tmsg-card"><div class="tmsg-head"><b>${us ? 'You · Presela' : esc(t.customer.name)}</b>${i === n - 1 ? '<span class="tag blue">Latest</span>' : ''}<span class="tmsg-num">#${i + 1}</span><span class="tmsg-time">${fmtFull(m.time)}</span></div>
-        <p>${esc(m.text)}</p></div></div>`;
-    };
-    let items = [], lastDay = '';
-    const sep = (m) => { const d = new Date(m.time).toDateString(); if (d === lastDay) return ''; lastDay = d; return `<div class="tday"><span>${new Date(m.time).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</span></div>`; };
-    if (expanded) msgs.forEach((m, i) => items.push(sep(m) + card(m, i)));
-    else {
-      items.push(sep(msgs[0]) + card(msgs[0], 0));
-      items.push(`<button class="tcollapsed" data-thread-toggle="${t.id}"><i data-lucide="chevrons-up-down"></i>Show ${n - 3} earlier message${n - 3 === 1 ? '' : 's'}</button>`);
-      lastDay = '';
-      [n - 2, n - 1].forEach(i => items.push(sep(msgs[i]) + card(msgs[i], i)));
-    }
+    const msgs = t.thread, n = msgs.length, fromCust = msgs.filter((m) => m.from === 'customer').length;
+    if (!n) return '<p class="muted">No messages.</p>';
+    const last = msgs[n - 1], expanded = openThreads.has(t.id) || n <= 4, waiting = last.from === 'customer' && !['resolved', 'skipped'].includes(t.status);
+    const summary = `<div class="thread-summary"><div class="ts-item"><i data-lucide="mail"></i><b>${n}</b> message${n === 1 ? '' : 's'}</div><div class="ts-item"><i data-lucide="user"></i>${fromCust} from customer</div><div class="ts-item"><i data-lucide="reply"></i>${n - fromCust} from you</div>
+      <div class="ts-status ${waiting ? 'wait' : 'ok'}"><i data-lucide="${waiting ? 'hourglass' : 'check-circle-2'}"></i>${waiting ? 'Waiting on you' : t.status === 'skipped' ? 'Skipped' : 'Handled'}</div>${n > 4 ? `<button class="ts-toggle" data-thread-toggle="1">${expanded ? 'Collapse' : 'Expand all'}</button>` : ''}</div>`;
+    const who = (m) => (m.from === 'us' ? (m.by === 'ai' ? 'AI · sent on its own' : m.unchanged ? 'You · approved AI draft' : 'You') : esc(t.customer.name));
+    const card = (m, i) => `<div class="tmsg ${m.from === 'us' ? 'us' : 'cust'} ${i === n - 1 ? 'latest' : ''}"><div class="tmsg-dot">${m.from === 'us' ? '<i data-lucide="store"></i>' : esc(initials(t.customer.name))}</div>
+      <div class="tmsg-card"><div class="tmsg-head"><b>${who(m)}</b>${i === n - 1 ? '<span class="tag blue">Latest</span>' : ''}<span class="tmsg-num">#${i + 1}</span><span class="tmsg-time">${esc(fmtFull(m.time))}</span></div><p>${esc(m.text)}</p>${attachmentsHtml(m)}</div></div>`;
+    const items = expanded ? msgs.map(card) : [card(msgs[0], 0), `<button class="tcollapsed" data-thread-toggle="1"><i data-lucide="chevrons-up-down"></i>Show ${n - 3} earlier message${n - 3 === 1 ? '' : 's'}</button>`, card(msgs[n - 2], n - 2), card(msgs[n - 1], n - 1)];
     return summary + `<div class="tline">${items.join('')}</div>`;
   }
-  document.addEventListener('click', e => { const b = e.target.closest('[data-thread-toggle]'); if (!b) return; const id = b.dataset.threadToggle; openThreads.has(id) ? openThreads.delete(id) : openThreads.add(id); const v = document.querySelector('.view.active').id; v === 'view-customers' ? renderCustomers() : renderInbox(); });
-  function actionBox(t) {
-    const c = catOf(t.category);
-    if (!c.action) return '';
-    if (t.actionDone) return `<div class="action-box done"><i data-lucide="check-circle-2"></i><div><b>Done:</b> ${esc(c.action)}</div></div>`;
-    return `<div class="action-box"><i data-lucide="hand"></i><div style="flex:1"><div class="muted" style="font-size:11px">AI suggests · nothing happens until you click</div><b>${esc(c.action)}</b>${/refund/i.test(c.action) ? ` · $${t.amount}` : ''}</div><button class="btn amber" data-act="action"><i data-lucide="mouse-pointer-click"></i>Take action</button></div>`;
+  function showDetail(root, t, rerender) {
+    if (!t) { root.innerHTML = '<div class="empty"><i data-lucide="mail-open"></i><p>Tap an email to see the whole thread</p></div>'; return; }
+    const copyBtn = (v, l) => (v ? `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>` : '');
+    const done = ['resolved', 'skipped'].includes(t.status), blockedNow = isBlocked(t), paste = t.source === 'paste';
+    root.innerHTML = `<div class="thread-head"><h3>${esc(t.subject)}</h3><div class="row gap" style="flex-wrap:wrap;margin-top:6px">${t.status === 'skipped' ? `<span class="tag">${esc(t.skipReason || 'Skipped')}</span>` : catTag(t)}${statusTag(t)}${paste ? '<span class="tag blue"><i data-lucide="clipboard-paste"></i>Pasted</span>' : ''}</div></div>
+      ${t.escalateReason && !done ? `<div class="why"><i data-lucide="siren"></i>${esc(t.escalateReason)}</div>` : ''}
+      <div class="copy-row">${copyBtn(t.customer.name, 'name')}${copyBtn(t.order ? '#' + t.order : '', 'order number')}${copyBtn(t.customer.email, 'email')}</div>
+      <div class="thread-grid"><div>${renderThread(t)}</div><aside>${t.status === 'skipped' ? '' : factsPanel(t)}${t.status === 'skipped' ? '' : `<div class="actions-panel" id="actionsPanel"><button class="btn ghost sm" id="loadActions" style="width:100%;justify-content:center"><i data-lucide="hand"></i>Refund, cancel and to-dos</button></div>`}</aside></div>
+      ${done ? (t.status === 'skipped' ? '<p class="muted" style="margin-top:12px">This email was not answered on purpose. If it does need a reply, press the button.</p><button class="btn ghost sm" id="unskip"><i data-lucide="refresh-cw"></i>Write a draft anyway</button>' : '') : `
+      <div class="reply-box">${flagList(t.flags)}<div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> ${t.draft ? 'AI draft. Edit it if needed. An edited reply is saved as an example for next time.' : 'No draft yet. Write the reply here.'}</div>
+        <textarea rows="8" class="reply-edit" id="detailReply">${esc(t.draft)}</textarea>
+        <div class="approval-actions">${paste ? '<button class="btn green" data-d="copy"><i data-lucide="copy"></i>Copy reply</button><button class="btn ghost" data-d="send"><i data-lucide="check"></i>I sent it</button>' : `<button class="btn green" data-d="send"><i data-lucide="send"></i>Send reply</button>`}<button class="btn ghost" data-d="redraft"><i data-lucide="refresh-cw"></i>New draft</button><button class="btn red" data-d="skip"><i data-lucide="x"></i>Skip</button></div>
+        ${blockedNow ? '<p class="muted" style="margin-top:8px"><i data-lucide="info" class="ic"></i> The reply says something was done. Do it in the box on the right (or change the wording), then send.</p>' : ''}</div>`}`;
+    $$('[data-thread-toggle]', root).forEach((b) => (b.onclick = () => { openThreads.has(t.id) ? openThreads.delete(t.id) : openThreads.add(t.id); rerender(); }));
+    $$('[data-att]', root).forEach((b) => (b.onclick = () => openAttachment(b)));
+    if ($('#loadActions', root)) { $('#loadActions', root).onclick = () => loadActions(t, rerender); if (t.suggestedAction || blockedNow || (S.data?.todos || []).some((a) => a.ticket_id === t.id)) loadActions(t, rerender); }
+    if ($('[data-link-order]', root)) $('[data-link-order]', root).onclick = () => linkOrder(S.tickets.find((x) => x.id === t.id) || t, rerender);
+    if ($('#unskip', root)) $('#unskip', root).onclick = () => redraft(t.id).then(() => refreshTicket(t.id)).then(rerender).catch(fail);
+    $$('[data-d]', root).forEach((b) => (b.onclick = () => {
+      const text = $('#detailReply', root).value;
+      if (b.dataset.d === 'copy') return copyReply(t, text);
+      if (b.dataset.d === 'skip') return skipTicket(t).then((ok) => ok && rerender()).catch(fail);
+      if (b.dataset.d === 'redraft') { b.disabled = true; return redraft(t.id).then(() => refreshTicket(t.id)).then(rerender).catch(fail).finally(() => (b.disabled = false)); }
+      if (b.dataset.d === 'send') armThenSend(b, () => sendTicket(t, text).then(rerender));
+    }));
+    // photos: the first few images are shown right away
+    $$('[data-att][data-img="1"]', root).slice(0, 4).forEach((b) => openAttachment(b));
   }
-  function ticketDetail(t) {
-    const c = catOf(t.category);
-    const copyBtn = (v, l) => `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>`;
-    return `<div class="thread-head"><h3>${esc(t.subject)}</h3><div class="row gap" style="flex-wrap:wrap;margin-top:6px"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span>${statusTag(t.status)}</div></div>
-      <div class="copy-row">${copyBtn(t.customer.name, 'name')}${copyBtn('#' + t.order, 'order')}${copyBtn(t.customer.email, 'email')}</div>
-      ${renderThread(t)}
-      ${t.status !== 'resolved' ? `${actionBox(t)}
-      <div class="reply-box"><div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> AI drafted this reply. Edit if needed.</div>
-        <textarea rows="7" class="reply-edit">${esc(t.reply)}</textarea>
-        <div class="approval-actions"><button class="btn green" data-act="send"><i data-lucide="send"></i>Send reply</button><button class="btn ghost" data-act="teach"><i data-lucide="graduation-cap"></i>Send & teach AI</button><button class="btn red" data-act="reject"><i data-lucide="x"></i>Skip</button></div></div>` : actionBox(t)}`;
-  }
-  function bindTicketActions(t, root, rerender) {
-    const r = $(root);
-    r.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
-      if (b.dataset.act === 'action') {
-        const c = catOf(t.category);
-        const ok = await modal({ title: c.action, icon: /refund/i.test(c.action) ? 'badge-dollar-sign' : /cancel/i.test(c.action) ? 'crown' : 'mouse-pointer-click', tone: 'amber', confirm: 'Yes, do it', body: 'This only runs because you clicked. Double-check before confirming.',
-          details: [['Customer', t.customer.name], ['Order', '#' + t.order], ...(/refund/i.test(c.action) ? [['Amount', '$' + t.amount]] : [])] });
-        if (!ok) return;
-        if (B.live) { B.act(t.id, 'run_suggested').then(r => { if (r?.status === 'manual') toast(r.detail, 'red', 'hand'); return B.refreshTicket(t.id, D); }).then(() => { toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); }).catch(err => toast(err.message, 'red', 'alert-triangle')); return; }
-        t.actionDone = true; pushFeed('lookup', `Action taken: ${c.action}`, `${t.customer.name} · #${t.order}`, t); toast(`Done: ${c.action}`, '', 'check-circle'); rerender(); return;
-      }
-      const ta = r.querySelector('.reply-edit'); if (ta) t.reply = ta.value;
-      if (b.dataset.act === 'reject' && !(await modal({ title: 'Skip this email?', body: 'No reply will be sent. It will be marked done.', icon: 'x-circle', tone: 'red', confirm: 'Skip email' }))) return;
-      if (B.live) {
-        const type = b.dataset.act === 'reject' ? 'skip' : 'send_reply';
-        B.act(t.id, type, { body: t.reply, teach: b.dataset.act === 'teach' }).then(() => B.refreshTicket(t.id, D)).then(() => { toast(type === 'skip' ? 'Skipped' : `Email sent to ${t.customer.name}`, '', 'send'); updateBadges(); rerender(); }).catch(err => toast(err.message, 'red', 'alert-triangle'));
-        return;
-      }
-      if (b.dataset.act === 'reject') { t.status = 'resolved'; toast('Skipped, no email sent', 'red', 'x'); }
-      else {
-        t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() });
-        pushFeed('sent', `Email sent to ${t.customer.name}`, t.reply.split('\n').filter(Boolean)[1] || '', t);
-        if (b.dataset.act === 'teach') { catOf(t.category).example = t.reply; saveCats(); toast('Sent & saved as a training example', '', 'graduation-cap'); }
-        else toast(`Email sent to ${t.customer.name}`, '', 'send');
-      }
-      updateBadges(); rerender();
-    });
+  async function openAttachment(btn) {
+    if (btn.dataset.busy) return; btn.dataset.busy = 1;
+    try {
+      const r = await B.admin({ action: 'attachment_url', store_id: S.store.id, attachment_id: btn.dataset.att });
+      if (!/^https:\/\//.test(r.url)) throw new Error('Bad link');
+      if (btn.dataset.img) { const img = document.createElement('img'); img.className = 'photo'; img.alt = r.filename || 'Photo from the customer'; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer'; img.src = r.url; const a = document.createElement('a'); a.href = r.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.appendChild(img); btn.replaceWith(a); }
+      else window.open(r.url, '_blank', 'noopener,noreferrer');
+    } catch (e) { fail(e); }
+    delete btn.dataset.busy;
   }
 
-  // ---------- Approvals / Escalations ----------
-  function cardList(sel, status, emptyMsg) {
-    const list = D.tickets.filter(t => t.status === status);
-    $(sel).innerHTML = list.map(t => { const c = catOf(t.category); return `<div class="approval" data-id="${t.id}">
-      <div class="approval-head"><div class="avatar" style="background:${t.customer.color}">${initials(t.customer.name)}</div><div style="flex:1"><b>${esc(t.customer.name)}</b> <span class="muted">· ${esc(t.subject)}</span><div class="ticket-tags"><span class="tag" style="color:${c.color}"><i data-lucide="${c.icon}"></i>${c.name}</span><span class="tag">#${t.order}</span><span class="tag">${ago(t.time)}</span></div></div>
-      <div style="text-align:right"><div class="muted" style="font-size:11px">AI confidence</div><div class="confidence"><div style="width:${t.confidence * 100}%"></div></div></div></div>
-      <div class="msg" style="margin-bottom:8px"><p>${esc(t.body)}</p></div>
-      <textarea rows="5" class="reply-edit">${esc(t.reply)}</textarea>
-      <div class="approval-actions"><button class="btn green" data-act="send"><i data-lucide="send"></i>${status === 'escalated' ? 'Send reply' : 'Approve & send'}</button><button class="btn ghost" data-act="teach"><i data-lucide="graduation-cap"></i>Send & teach AI</button>${c.action && !t.actionDone ? `<button class="btn amber" data-open="${t.id}"><i data-lucide="hand"></i>Open to take action</button>` : ''}${status === 'pending' ? '<button class="btn red" data-act="reject"><i data-lucide="x"></i>Reject</button>' : ''}</div></div>`; }).join('') || `<div class="empty" style="padding:40px"><i data-lucide="party-popper"></i><p>${emptyMsg}</p></div>`;
-    document.querySelectorAll(sel + ' .approval').forEach(card => { const t = D.tickets.find(x => x.id === card.dataset.id);
-      card.querySelector('.approval-head').style.cursor = 'pointer'; card.querySelector('.approval-head').onclick = () => { selectedTicket = t.id; go('inbox'); };
-      card.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { t.reply = card.querySelector('.reply-edit').value;
-        if (B.live) { const type = b.dataset.act === 'reject' ? 'skip' : 'send_reply'; b.disabled = true;
-          return B.act(t.id, type, { body: t.reply, teach: b.dataset.act === 'teach' }).then(() => B.refreshTicket(t.id, D)).then(() => { toast(type === 'skip' ? 'Skipped' : `Email sent to ${t.customer.name}`, '', 'send'); updateBadges(); cardList(sel, status, emptyMsg); }).catch(err => { b.disabled = false; toast(err.message, 'red', 'alert-triangle'); }); }
-        if (b.dataset.act === 'reject') { t.status = 'escalated'; toast('Moved to escalations', 'red', 'x'); }
-        else { t.status = 'resolved'; t.thread.push({ from: 'us', text: t.reply, time: new Date() }); pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, t.reply.split('\n').filter(Boolean)[1] || '', t);
-          if (b.dataset.act === 'teach') { catOf(t.category).example = t.reply; saveCats(); toast('Sent & AI learned from your edit', '', 'graduation-cap'); } else toast(`Email sent to ${t.customer.name}`, '', 'send'); }
-        updateBadges(); cardList(sel, status, emptyMsg); });
-      const ob = card.querySelector('[data-open]'); if (ob) ob.onclick = () => { selectedTicket = t.id; go('inbox'); }; });
+  // ---------------- Actions: refund, cancel, to-dos. Only when a person clicks. ----------------
+  const ACT_STATUS = { done: ['green', 'check', 'Done'], done_manual: ['green', 'check', 'Ticked off'], todo: ['amber', 'square', 'To do'], running: ['blue', 'loader', 'Running'], unknown: ['red', 'circle-help', 'Not sure'], failed: ['', 'x', 'Did not happen'] };
+  async function loadActions(t, rerender) {
+    const box = $('#actionsPanel'); if (!box) return;
+    box.innerHTML = '<p class="muted"><i data-lucide="loader" class="ic"></i> Reading charges and memberships…</p>'; icons();
+    let p; try { p = await B.act({ type: 'action_preview', ticket_id: t.id }); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    const m = p.membership, can = owner();
+    const subs = (m?.memberships || []).map((s) => `<div class="act-row"><div><b>Membership</b> <span class="tag ${s.status === 'active' ? 'amber' : ''}">${esc(s.status || '?')}</span><p class="muted">${s.price ? usd(s.price.amount) : ''}${s.billingFrequency ? ' every ' + esc(s.billingFrequency) : ''}${s.status === 'active' && s.nextBillingAt ? ' · next charge ' + esc(fmtDate(s.nextBillingAt)) : ''}</p></div>${!['canceled', 'never_enrolled', 'never_approved'].includes(s.status) && can ? `<button class="btn amber sm" data-cancel="${esc(s.id)}"><i data-lucide="crown"></i>Cancel</button>` : ''}</div>`).join('');
+    const charges = (m?.charges || []).slice(0, 8).map((c) => `<div class="act-row"><div><b>${c.total ? usd(c.total.amount) : '—'}</b> <span class="muted">${esc(fmtDate(c.createdAt))}${c.isMembership ? ' · membership' : ''}${c.shopifyOrderNumber ? ' · order #' + esc(c.shopifyOrderNumber) : ''}</span><p class="muted">${c.chargedBack ? 'Disputed with the bank. Do not refund.' : c.refunded ? `Already refunded ${usd(c.refunded.amount)} · ${usd(c.refundable)} left` : 'Nothing refunded yet'}</p></div>${c.refundable > 0 && can ? `<button class="btn amber sm" data-refund="${esc(c.orderId)}" data-max="${Number(c.refundable)}"><i data-lucide="badge-dollar-sign"></i>Refund…</button>` : ''}</div>`).join('');
+    const hist = (p.actions || []).map((a) => { const s = ACT_STATUS[a.status] || ['', 'circle', a.status]; return `<div class="act-row hist" data-action="${esc(a.id)}"><div><span class="tag ${s[0]}"><i data-lucide="${s[1]}"></i>${s[2]}</span> <b>${esc(TODO_LABEL[a.type] || a.type)}${a.amount_cents ? ' ' + usd(a.amount_cents) : ''}</b><p class="muted">${esc(a.note || '')}${a.provider_ref ? ` <span class="proof">Proof: ${esc(a.provider_ref)}</span>` : ''}</p></div>
+      <div class="row gap">${can && a.status === 'unknown' ? '<button class="btn amber sm" data-a="check">Check</button>' : ''}${can && ['unknown', 'failed'].includes(a.status) && a.can_retry ? '<button class="btn ghost sm" data-a="retry">Try again (safe)</button>' : ''}${can && ['todo', 'unknown'].includes(a.status) ? '<button class="btn green sm" data-a="tick">Tick off</button>' : ''}${can && ['todo', 'unknown'].includes(a.status) ? '<button class="btn ghost sm" data-a="dismiss">Dismiss</button>' : ''}</div></div>`; }).join('');
+    box.innerHTML = `<h3 class="sec"><i data-lucide="hand"></i>Actions</h3><p class="muted">Nothing here runs unless you click.${p.reign.sandbox ? ' <b>Reign SANDBOX: no real money.</b>' : ''}</p>
+      ${!p.reign.connected ? '<div class="action-box"><i data-lucide="plug-zap"></i><div>Reign is not connected, so refunds and cancels are done by hand inside Reign. Add a to-do here and tick it off when done.</div></div>' : p.reign.error ? `<div class="action-box"><i data-lucide="alert-triangle"></i><div>${esc(p.reign.error)}</div></div>` : !m ? '<p class="muted">Reign has no customer with this email address.</p>' : ''}
+      ${subs}${charges}
+      ${can ? `<div class="row gap" style="flex-wrap:wrap;margin-top:8px">${!p.reign.connected ? '<button class="btn ghost sm" data-todo="refund">+ To-do: refund in Reign</button><button class="btn ghost sm" data-todo="cancel_vip">+ To-do: cancel in Reign</button>' : ''}<button class="btn ghost sm" data-todo="replacement">+ To-do: send replacement</button><button class="btn ghost sm" data-todo="cancel_order">+ To-do: cancel the order in Shopify</button>${p.order ? '<button class="btn ghost sm" data-address="1">Change address…</button>' : ''}</div>` : '<p class="muted">Only the store owner can refund, cancel or change orders.</p>'}
+      ${hist ? `<h3 class="sec" style="margin-top:14px"><i data-lucide="history"></i>For this customer</h3>${hist}` : ''}`;
+    icons();
+    const after = async (r) => { toast(r.message || (r.already ? 'Already done.' : 'Done'), r.ok === false ? 'red' : '', r.ok === false ? 'circle-help' : 'check-circle'); await refreshTicket(t.id); await reload(true); rerender(); };
+    $$('[data-refund]', box).forEach((b) => (b.onclick = async () => {
+      const max = Number(b.dataset.max);
+      const v = await formModal({ title: 'Refund through Reign', icon: 'badge-dollar-sign', tone: 'amber', confirm: 'Next', intro: `Customer: <b>${esc(t.customer.name)}</b> (${esc(t.customer.email)}).<br>The most that can still be refunded on this charge is <b>${usd(max)}</b>.`, fields: [{ key: 'amount', label: 'Amount to refund ($)', plain: 'An amount', value: (max / 100).toFixed(2), required: true }] });
+      if (!v) return; const cents = Math.round(Number(String(v.amount).replace(/[^0-9.]/g, '')) * 100);
+      if (!cents || cents < 1) return toast('Enter an amount above $0.', 'red'); if (cents > max) return toast(`The most that can be refunded is ${usd(max)}.`, 'red');
+      if (!(await modal({ title: `Refund ${usd(cents)}?`, body: 'The money goes back to the customer through Reign. This cannot be undone.', icon: 'badge-dollar-sign', tone: 'red', confirm: `Yes, refund ${usd(cents)}`, details: [['Customer', t.customer.name], ['Amount', usd(cents)], ['Through', p.reign.sandbox ? 'Reign SANDBOX (no real money)' : 'Reign (real money)']] }))) return;
+      b.disabled = true; const go = (extra = {}) => B.act({ type: 'refund', ticket_id: t.id, reign_order_id: b.dataset.refund, amount_cents: cents, ...extra });
+      try {
+        let r = await go();
+        // part of this charge was refunded before: one more refund has to be a clear choice, never a double click
+        if (r.already && ['done', 'done_manual'].includes(r.status) && r.action && Number(r.refundable) >= cents) {
+          if (!(await modal({ title: 'Refund this charge a second time?', body: `${r.action.amount_cents ? usd(r.action.amount_cents) : 'Something'} was already refunded on this charge on ${fmtDate(r.action.confirmed_at || r.action.created_at)}. This would send another ${usd(cents)}.`, icon: 'badge-dollar-sign', tone: 'red', confirm: `Yes, refund ${usd(cents)} more` }))) return;
+          r = await go({ again_after: r.action.id });
+        }
+        await after(r);
+      } catch (e) { fail(e); } finally { b.disabled = false; }
+    }));
+    $$('[data-cancel]', box).forEach((b) => (b.onclick = async () => {
+      if (!(await modal({ title: 'Cancel this membership?', body: 'It is cancelled in Reign right away, so there are no further charges. Only this one membership is touched.', icon: 'crown', tone: 'red', confirm: 'Yes, cancel it', details: [['Customer', t.customer.name], ['Through', p.reign.sandbox ? 'Reign SANDBOX' : 'Reign']] }))) return;
+      b.disabled = true; B.act({ type: 'cancel_membership', ticket_id: t.id, subscription_id: b.dataset.cancel }).then(after).catch(fail).finally(() => (b.disabled = false));
+    }));
+    $$('[data-todo]', box).forEach((b) => (b.onclick = () => B.act({ type: 'todo', ticket_id: t.id, todo_type: b.dataset.todo }).then((r) => after({ ...r, message: r.already ? 'That is already on the to-do list.' : 'Added to your to-dos. Tick it off when it is done.' })).catch(fail)));
+    $$('[data-address]', box).forEach((b) => (b.onclick = async () => {
+      const v = await formModal({ title: `Change address on ${p.order.name}`, icon: 'map-pin', confirm: 'Change it in Shopify', intro: `Now: ${esc(p.order.address || '—')}. This only works before the order ships.`, fields: [{ key: 'address1', label: 'Street', plain: 'Street', required: true }, { key: 'address2', label: 'Apt, suite', optional: true }, { key: 'city', label: 'City', plain: 'City', required: true }, { key: 'provinceCode', label: 'State (2 letters)', plain: 'State', required: true }, { key: 'zip', label: 'Zip', plain: 'Zip', required: true }] });
+      if (v) B.act({ type: 'change_address', ticket_id: t.id, address: v }).then(after).catch(fail);
+    }));
+    $$('[data-a]', box).forEach((b) => (b.onclick = () => { b.disabled = true; B.act({ type: b.dataset.a, action_id: b.closest('[data-action]').dataset.action }).then(after).catch(fail).finally(() => (b.disabled = false)); }));
+  }
+
+  // ---------------- Live feed ----------------
+  const FEED = { received: ['mail', 't-received'], ai: ['brain', 't-ai'], lookup: ['search', 't-lookup'], sent: ['send', 't-sent'], escalated: ['siren', 't-escalated'], draft: ['file-pen-line', 't-draft'], skipped: ['ban', 't-draft'], action: ['mouse-pointer-click', 't-lookup'], error: ['alert-triangle', 't-escalated'], alert: ['bell-ring', 't-escalated'] };
+  let feedFilter = 'all';
+  function renderFeed(sel, limit = 100) {
+    const el = $(sel); if (!el) return;
+    const items = S.feed.filter((f) => sel === '#miniFeed' || feedFilter === 'all' || f.type === feedFilter || (feedFilter === 'error' && f.type === 'alert')).slice(0, limit);
+    el.innerHTML = items.map((f) => { const [ic, cls] = FEED[f.type] || FEED.lookup; return `<li class="feed-item"><div class="feed-icon ${cls}"><i data-lucide="${ic}"></i></div><div class="feed-body"><div class="feed-title">${esc(f.title)}</div><div class="feed-sub">${esc(f.sub || '')}</div></div><div class="feed-time">${ago(f.created_at)}</div></li>`; }).join('') || '<li class="empty" style="padding:24px"><i data-lucide="radio"></i><p>Nothing yet. Every email and every step will show here as it happens.</p></li>';
     icons();
   }
-  $('#approveAll').onclick = async () => { const n = D.tickets.filter(t => t.status === 'pending').length; if (!n) return toast('Nothing to approve');
-    if (!(await modal({ title: `Send all ${n} drafts?`, body: 'Every draft goes out as written. Actions like refunds or cancels are NOT run.', icon: 'check-check', tone: 'green', confirm: `Send ${n} emails` }))) return;
-    const p = D.tickets.filter(t => t.status === 'pending'); p.forEach(t => { t.status = 'resolved'; pushFeed('sent', `Email sent to ${t.customer.name} (approved)`, '', t); }); toast(`${p.length} emails sent`, '', 'send'); updateBadges(); render('approvals'); };
+  $$('#feedFilters .chip').forEach((c) => (c.onclick = () => { $$('#feedFilters .chip').forEach((x) => x.classList.remove('active')); c.classList.add('active'); feedFilter = c.dataset.f; renderFeed('#liveFeed'); }));
+  setInterval(() => { if (S.view === 'live') renderFeed('#liveFeed'); }, 30000);
+  // The live connection can drop without a word (a sleeping laptop, bad wifi). So once a minute the numbers are read again.
+  if (!demo) setInterval(async () => {
+    if (document.hidden || !S.store || !S.data || $('.modal-overlay')) return;
+    const n = needsCounts().total; await reload(true); const more = needsCounts().total - n;
+    if (more > 0 && S.view === 'needs' && !$('#newPill')) { newSince = more; showNewPill(); }
+  }, 60000);
 
-  // ---------- Customers ----------
+  // ---------------- Customers ----------------
   const custF = { q: '', page: 1, size: 10, open: null };
   function renderCustomers() {
     const bar = $('#customerFilters');
     if (!bar.dataset.built) {
       bar.dataset.built = 1;
-      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="custQ" placeholder="Look up name, email or order #"></div>
-        <div class="filter-row"><select id="custSort"><option value="recent">Most recent</option><option value="most">Most emails</option><option value="name">Name A–Z</option></select>${sizeSelect('custSize')}</div><div class="muted" id="custCount"></div>`;
-      $('#custQ').oninput = e => { custF.q = e.target.value.toLowerCase(); custF.page = 1; renderCustomers(); };
-      $('#custSort').onchange = () => { custF.page = 1; renderCustomers(); };
-      $('#custSize').onchange = e => { custF.size = +e.target.value; custF.page = 1; renderCustomers(); };
+      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="custQ" placeholder="Name, email or order #"></div><div class="filter-row"><select id="custSort"><option value="recent">Most recent</option><option value="most">Most emails</option><option value="name">Name A–Z</option></select>${sizeSelect('custSize')}</div><div class="muted" id="custCount"></div>`;
+      $('#custQ').oninput = (e) => { custF.q = e.target.value.toLowerCase(); custF.page = 1; renderCustomers(); };
+      $('#custSort').onchange = () => { custF.page = 1; renderCustomers(); }; $('#custSize').onchange = (e) => { custF.size = +e.target.value; custF.page = 1; renderCustomers(); };
     }
-    const map = {};
-    D.tickets.forEach(t => { const c = (map[t.customer.email] ||= { ...t.customer, tickets: [] }); c.tickets.push(t); });
-    Object.values(map).forEach(c => { c.tickets.sort((a, b) => b.time - a.time); c.last = c.tickets[0].time; c.msgCount = c.tickets.reduce((a, t) => a + t.thread.length, 0); });
-    const q = custF.q || search, sort = $('#custSort').value;
-    const list = Object.values(map).filter(c => !q || (c.name + c.email + c.tickets.map(t => t.order + t.subject).join(' ')).toLowerCase().includes(q))
-      .sort((a, b) => sort === 'most' ? b.tickets.length - a.tickets.length : sort === 'name' ? a.name.localeCompare(b.name) : b.last - a.last);
+    const map = {}; S.tickets.filter((t) => t.status !== 'skipped').forEach((t) => { const c = (map[t.customer.email] ||= { ...t.customer, tickets: [] }); c.tickets.push(t); });
+    Object.values(map).forEach((c) => { c.tickets.sort((a, b) => b.updated - a.updated); c.last = c.tickets[0].updated; c.msgCount = c.tickets.reduce((a, t) => a + t.thread.length, 0); });
+    const sort = $('#custSort').value;
+    const list = Object.values(map).filter((c) => !custF.q || (c.name + c.email + c.tickets.map((t) => t.order + t.subject).join(' ')).toLowerCase().includes(custF.q)).sort((a, b) => (sort === 'most' ? b.msgCount - a.msgCount : sort === 'name' ? a.name.localeCompare(b.name) : b.last - a.last));
     $('#custCount').textContent = `${list.length} customer${list.length === 1 ? '' : 's'}`;
     pager($('#customerPager'), list.length, custF, renderCustomers);
-    $('#customerList').innerHTML = list.slice((custF.page - 1) * custF.size, custF.page * custF.size).map(c => `<li class="ticket ${selectedCustomer === c.email ? 'active' : ''}" data-e="${esc(c.email)}"><div class="row gap"><div class="avatar" style="background:${c.color}">${initials(c.name)}</div><div style="flex:1;min-width:0"><div class="ticket-top"><span class="ticket-name">${esc(c.name)}</span><span class="feed-time">${fmtDate(c.last)}</span></div><div class="ticket-subj muted">${esc(c.tickets[0].subject)}</div></div></div><div class="ticket-tags"><span class="tag blue"><i data-lucide="mail"></i>${c.msgCount} emails</span><span class="tag"><i data-lucide="messages-square"></i>${c.tickets.length} thread${c.tickets.length === 1 ? '' : 's'}</span>${c.tickets.some(t => t.status === 'pending' || t.status === 'escalated') ? '<span class="tag amber">Needs you</span>' : ''}</div></li>`).join('') || '<li class="muted" style="padding:12px">No customers match.</li>';
-    document.querySelectorAll('#customerList .ticket').forEach(el => el.onclick = () => { selectedCustomer = el.dataset.e; custF.open = null; renderCustomers(); if (innerWidth < 820) $('#customerDetail').scrollIntoView({ behavior: 'smooth' }); });
-    const c = map[selectedCustomer], det = $('#customerDetail');
+    $('#customerList').innerHTML = list.slice((custF.page - 1) * custF.size, custF.page * custF.size).map((c) => `<li class="ticket ${S.selCustomer === c.email ? 'active' : ''}" data-e="${esc(c.email)}"><div class="row gap"><div class="avatar" style="background:${color(c.color)}">${esc(initials(c.name))}</div><div style="flex:1;min-width:0"><div class="ticket-top"><span class="ticket-name">${esc(c.name)}</span><span class="feed-time">${esc(fmtDate(c.last))}</span></div><div class="ticket-subj muted">${esc(c.tickets[0].subject)}</div></div></div><div class="ticket-tags"><span class="tag blue"><i data-lucide="mail"></i>${c.msgCount} emails</span>${c.tickets.some((t) => ['pending', 'escalated'].includes(t.status)) ? '<span class="tag amber">Needs you</span>' : ''}</div></li>`).join('')
+      || '<li class="empty" style="padding:26px"><i data-lucide="users"></i><p>No customers yet. They appear here after their first email.</p></li>';
+    $$('#customerList .ticket').forEach((el) => (el.onclick = () => { S.selCustomer = el.dataset.e; custF.open = null; renderCustomers(); if (innerWidth < 820) $('#customerDetail').scrollIntoView({ behavior: 'smooth' }); }));
+    const c = map[S.selCustomer], det = $('#customerDetail');
     if (!c) { det.innerHTML = '<div class="empty"><i data-lucide="user"></i><p>Select a customer</p></div>'; return icons(); }
-    const open = c.tickets.find(t => t.id === custF.open);
-    if (open) {
-      det.innerHTML = `<button class="btn ghost sm" id="custBack" style="margin-bottom:12px"><i data-lucide="arrow-left"></i>All threads for ${esc(c.first || c.name)}</button>` + ticketDetail(open);
-      $('#custBack').onclick = () => { custF.open = null; renderCustomers(); };
-      bindTicketActions(open, '#customerDetail', renderCustomers);
-      return icons();
-    }
-    const copyBtn = (v, l) => `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>`;
-    const orders = [...new Set(c.tickets.map(t => t.order).filter(o => o && o !== '—'))];
-    det.innerHTML = `<div class="row gap" style="margin-bottom:14px"><div class="avatar" style="background:${c.color};width:56px;height:56px;font-size:18px">${initials(c.name)}</div><div><h3>${esc(c.name)}</h3><p class="muted">Customer since ${fmtDate(c.tickets[c.tickets.length - 1].time)}</p></div></div>
-      <div class="copy-row">${copyBtn(c.name, 'name')}${copyBtn(c.email, 'email')}${orders.map(o => copyBtn('#' + o, 'order')).join('')}</div>
-      <div class="context-box"><div class="ctx"><div class="ctx-l"><i data-lucide="mail"></i>Total emails</div><div class="ctx-v">${c.msgCount}</div></div><div class="ctx"><div class="ctx-l"><i data-lucide="messages-square"></i>Threads</div><div class="ctx-v">${c.tickets.length}</div></div><div class="ctx"><div class="ctx-l"><i data-lucide="shopping-bag"></i>Orders</div><div class="ctx-v">${orders.length}</div></div></div>
-      <h3 style="margin:8px 0 10px">Email threads</h3>
-      <ul class="ticket-list">${c.tickets.map(t => { const cat = catOf(t.category); const lastMsg = t.thread[t.thread.length - 1]; return `<li class="ticket thread-row" data-id="${t.id}"><div class="ticket-top"><span class="ticket-name">${esc(t.subject)}</span><span class="feed-time">${fmtDate(t.time)}</span></div><div class="ticket-subj muted">${lastMsg.from === 'us' ? 'You: ' : ''}${esc(lastMsg.text.replace(/\s+/g, ' '))}</div><div class="ticket-tags"><span class="tag" style="color:${cat.color}"><i data-lucide="${cat.icon}"></i>${cat.name}</span>${statusTag(t.status)}<span class="tag"><i data-lucide="mail"></i>${t.thread.length}</span>${t.order && t.order !== '—' ? `<span class="tag">#${t.order}</span>` : ''}</div></li>`; }).join('')}</ul>`;
-    det.querySelectorAll('.thread-row').forEach(el => el.onclick = () => { custF.open = el.dataset.id; renderCustomers(); det.scrollTop = 0; });
+    const open = c.tickets.find((t) => t.id === custF.open);
+    if (open) { det.innerHTML = '<button class="btn ghost sm" id="custBack" style="margin-bottom:12px"><i data-lucide="arrow-left"></i>All threads</button><div id="custThread"></div>'; $('#custBack').onclick = () => { custF.open = null; renderCustomers(); }; showDetail($('#custThread'), open, renderCustomers); return icons(); }
+    const orders = [...new Set(c.tickets.map((t) => t.order).filter(Boolean))];
+    det.innerHTML = `<div class="row gap" style="margin-bottom:14px"><div class="avatar" style="background:${color(c.color)};width:56px;height:56px;font-size:18px">${esc(initials(c.name))}</div><div><h3>${esc(c.name)}</h3><p class="muted">First email ${esc(fmtDate(c.tickets[c.tickets.length - 1].time))}</p></div></div>
+      <div class="copy-row"><button class="copy" data-copy="${esc(c.email)}" data-label="email"><span>${esc(c.email)}</span><i data-lucide="copy"></i></button>${orders.map((o) => `<button class="copy" data-copy="#${esc(o)}" data-label="order number"><span>#${esc(o)}</span><i data-lucide="copy"></i></button>`).join('')}</div>
+      <h3 style="margin:8px 0 10px">Email threads</h3><ul class="ticket-list">${c.tickets.map((t) => { const lm = t.thread[t.thread.length - 1]; return `<li class="ticket thread-row" data-id="${esc(t.id)}"><div class="ticket-top"><span class="ticket-name">${esc(t.subject)}</span><span class="feed-time">${esc(fmtDate(t.updated))}</span></div><div class="ticket-subj muted">${lm?.from === 'us' ? 'You: ' : ''}${esc((lm?.text || '').replace(/\s+/g, ' '))}</div><div class="ticket-tags">${catTag(t)}${statusTag(t)}</div></li>`; }).join('')}</ul>
+      ${owner() ? `<div class="danger-zone"><b>Delete this customer's data</b><p class="muted">Removes their emails, threads and saved photos from this app. Shopify, Reign and the inbox itself are not touched.</p><button class="btn red sm" id="delCustomer"><i data-lucide="trash-2"></i>Delete their data…</button></div>` : ''}`;
+    $$('.thread-row', det).forEach((el) => (el.onclick = () => { custF.open = el.dataset.id; renderCustomers(); det.scrollTop = 0; }));
+    if ($('#delCustomer')) $('#delCustomer').onclick = async () => {
+      const typed = await modal({ title: `Delete everything for ${c.email}?`, body: 'This cannot be undone. Type DELETE to confirm.', icon: 'trash-2', tone: 'red', confirm: 'Delete their data', input: 'DELETE' });
+      if (typed !== 'DELETE') return; B.admin({ action: 'delete_customer', store_id: S.store.id, customer_id: c.id }).then((r) => { toast(r.note || 'Deleted', '', 'trash-2'); S.selCustomer = null; return reload(); }).catch(fail);
+    };
     icons();
   }
 
-  // ---------- Analytics ----------
+  // ---------------- Dashboard + Analytics: real numbers only ----------------
+  if (window.Chart) { Chart.defaults.color = '#8a91a6'; Chart.defaults.borderColor = '#252a38'; Chart.defaults.font.family = 'Inter'; }
+  const charts = {};
+  function chart(id, cfg) { if (!window.Chart) return; if (charts[id]) charts[id].destroy(); charts[id] = new Chart(document.getElementById(id), cfg); }
+  const baseOpts = { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { usePointStyle: true, boxWidth: 8 } } } };
+  const kpi = (l, v, i, c, sub = '') => `<div class="kpi" style="--c:${c}"><div class="kpi-top"><div class="kpi-icon"><i data-lucide="${i}"></i></div></div><div class="kpi-label">${l}</div><div class="kpi-value">${esc(v)}</div>${sub ? `<div class="kpi-sub">${esc(sub)}</div>` : ''}</div>`;
+  const dayLabel = (d) => new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  function volumeChart(id) {
+    const days = S.data?.days || [];
+    chart(id, { type: 'bar', data: { labels: days.map((d) => dayLabel(d.day)), datasets: [
+      { label: 'AI on its own', data: days.map((d) => d.automated), backgroundColor: '#22c55e', borderRadius: 6, stack: 's' }, { label: 'AI draft, approved', data: days.map((d) => d.approved), backgroundColor: '#3b82f6', borderRadius: 6, stack: 's' }, { label: 'Written or edited by you', data: days.map((d) => d.manual), backgroundColor: '#3a4155', borderRadius: 6, stack: 's' }] },
+      options: { ...baseOpts, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, ticks: { precision: 0 } } } } });
+  }
+  function productBars(sel) {
+    const top = S.data?.byProduct || [], max = top[0]?.emails || 1;
+    $(sel).innerHTML = top.map((p) => `<div class="pbar"><div class="pbar-top"><span>${esc(p.product)}</span><b>${p.emails}</b></div><div class="pbar-track"><div class="pbar-fill" style="width:${Math.round(p.emails / max * 100)}%"></div></div></div>`).join('') || '<p class="muted">No emails about an order yet.</p>';
+  }
+  function renderDashboard() {
+    const s = S.data?.stats || {}, n = needsCounts(), days = S.data?.days || [];
+    const secs = Number(s.avg_response_sec || 0);
+    $('#kpis').innerHTML = kpi('Emails today', s.emails_today ?? 0, 'mail', '#3b82f6') + kpi('Sent by AI on its own', s.ai_auto_today ?? 0, 'bot', '#22c55e') + kpi('AI drafts you approved', s.ai_approved_today ?? 0, 'check-check', '#06b6d4')
+      + kpi('Written or edited by you', s.you_today ?? 0, 'pen-line', '#a855f7') + kpi('Waiting for you', n.urgent.length + n.drafts.length, 'clock', '#f59e0b') + kpi('Avg first reply', secs ? (secs < 120 ? secs + 's' : secs < 7200 ? Math.round(secs / 60) + 'm' : Math.round(secs / 3600) + 'h') : '—', 'zap', '#ef4444');
+    const a = days.reduce((x, d) => x + d.automated + d.approved, 0), m = days.reduce((x, d) => x + d.manual, 0);
+    $('#autoRate').textContent = pct(a, a + m); $('#autoRate').title = 'Share of replies that went out exactly as the AI wrote them';
+    volumeChart('volumeChart');
+    const bt = S.data?.byType || [];
+    $('#categoryEmpty').innerHTML = bt.length ? '' : '<p class="muted">No emails yet.</p>'; $('#categoryChart').style.display = bt.length ? '' : 'none';
+    if (bt.length) chart('categoryChart', { type: 'doughnut', data: { labels: bt.map((x) => catOf(x.category).name), datasets: [{ data: bt.map((x) => x.emails), backgroundColor: bt.map((x) => color(catOf(x.category).color)), borderWidth: 0 }] }, options: { ...baseOpts, cutout: '68%', plugins: { legend: { position: 'right', labels: { usePointStyle: true, boxWidth: 8, font: { size: 11 } } } } } });
+    productBars('#productBars');
+    const st = S.store || {}, replies = Number(s.replies_30d || 0);
+    $('#savings').innerHTML = `<div class="saving-big">$${Math.round(Number(s.money_saved_30d || 0)).toLocaleString()}</div><p class="muted">Saved in the last 30 days</p>
+      <div style="margin-top:12px"><div class="saving-row"><span>Replies sent (30 days)</span><b>${replies}</b></div><div class="saving-row"><span>× minutes a person takes per email</span><b>${esc(st.minutes_per_email ?? 4)} min</b></div><div class="saving-row"><span>= hours of work</span><b>${Number(s.hours_saved_30d || 0).toFixed(1)}h</b></div>
+      <div class="saving-row"><span>× hourly rate</span><b>$${esc(st.rep_hourly_rate ?? 17)}/h</b></div><div class="saving-row"><span>− real AI cost (30 days)</span><b>$${Number(s.ai_cost_30d || 0).toFixed(2)}</b></div></div>`;
+    renderFeed('#miniFeed', 7);
+  }
   function renderAnalytics() {
-    const s = stats();
-    $('#kpis2').innerHTML = [['AI resolution rate', s.autoRate.toFixed(0) + '%', 'bot', '#22c55e'], ['CSAT', '4.7 / 5', 'star', '#f59e0b'], ['Refunds (7d)', '$' + (D.tickets.filter(t => t.category === 'refund').length * 14.95).toFixed(0), 'rotate-ccw', '#06b6d4'], ['VIP cancels (7d)', D.tickets.filter(t => t.category === 'cancel_vip').length, 'crown', '#a855f7'], ['Chargebacks prevented', D.tickets.filter(t => t.category === 'chargeback').length, 'shield-check', '#3b82f6'], ['Repeat contacts', '6%', 'repeat', '#ef4444']]
-      .map(([l, v, i, c]) => `<div class="kpi" style="--c:${c}"><div class="kpi-top"><div class="kpi-icon"><i data-lucide="${i}"></i></div></div><div class="kpi-label">${l}</div><div class="kpi-value">${v}</div></div>`).join('');
-    const labels = D.days.map(d => d.label);
-    chart('responseChart', { type: 'line', data: { labels, datasets: [{ label: 'Seconds', data: labels.map((_, i) => 60 - i * 3 + Math.random() * 8), borderColor: '#06b6d4', backgroundColor: 'rgba(6,182,212,.15)', fill: true, tension: .4, pointRadius: 0 }] }, options: { ...baseOpts, plugins: { legend: { display: false } } } });
-    chart('csatChart', { type: 'line', data: { labels, datasets: [{ label: 'CSAT', data: labels.map((_, i) => 4.2 + i * 0.04 + Math.random() * .1), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,.15)', fill: true, tension: .4, pointRadius: 0 }] }, options: { ...baseOpts, plugins: { legend: { display: false } }, scales: { y: { min: 3.5, max: 5 } } } });
-    const hours = Array.from({ length: 24 }, (_, h) => Math.round(4 + 10 * Math.exp(-((h - 19) ** 2) / 18) + 5 * Math.exp(-((h - 10) ** 2) / 10)));
-    chart('hourChart', { type: 'bar', data: { labels: hours.map((_, h) => (h % 12 || 12) + (h < 12 ? 'a' : 'p')), datasets: [{ data: hours, backgroundColor: '#a855f7', borderRadius: 4 }] }, options: { ...baseOpts, plugins: { legend: { display: false } }, scales: { x: { grid: { display: false } } } } });
-    chart('refundChart', { type: 'bar', data: { labels, datasets: [{ label: 'Refunds', data: labels.map(() => Math.floor(Math.random() * 4)), backgroundColor: '#06b6d4', borderRadius: 4 }, { label: 'VIP cancels', data: labels.map(() => 2 + Math.floor(Math.random() * 6)), backgroundColor: '#a855f7', borderRadius: 4 }] }, options: { ...baseOpts, scales: { x: { grid: { display: false } } } } });
+    const s = S.data?.stats || {}, bt = (S.data?.byType || []).slice().sort((a, b) => b.emails - a.emails);
+    const tot = bt.reduce((n, x) => n + x.emails, 0), ai = bt.reduce((n, x) => n + x.ai_auto + x.ai_approved, 0), you = bt.reduce((n, x) => n + x.you, 0);
+    $('#kpis2').innerHTML = kpi('Replies sent (30 days)', s.replies_30d ?? 0, 'send', '#3b82f6') + kpi('Went out as the AI wrote it', pct(ai, ai + you), 'bot', '#22c55e', `${ai} of ${ai + you} replies`) + kpi('Refunds (30 days)', `${s.refunds_30d ?? 0} · ${usd(s.refund_cents_30d || 0)}`, 'rotate-ccw', '#06b6d4', 'confirmed only')
+      + kpi('Memberships cancelled', s.vip_cancels_30d ?? 0, 'crown', '#a855f7', 'confirmed only') + kpi('AI cost this month', '$' + Number(s.ai_cost_month || 0).toFixed(2), 'coins', '#f59e0b', `limit $${esc(S.store?.ai_monthly_limit_usd ?? 20)}`) + kpi('AI cost today', '$' + Number(s.ai_cost_today || 0).toFixed(2), 'coins', '#ef4444');
+    const sec = (n) => (n ? (n < 120 ? n + 's' : n < 7200 ? Math.round(n / 60) + ' min' : Math.round(n / 3600) + ' h') : '—');
+    $('#issueTable').innerHTML = bt.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Email type</th><th>Emails</th><th>Share</th><th>AI alone</th><th>Approved</th><th>By you</th><th>Skipped</th><th>Avg first reply</th></tr></thead><tbody>${bt.map((x) => { const c = catOf(x.category); return `<tr><td><span class="tag" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i>${esc(c.name)}</span></td><td><b>${x.emails}</b></td><td>${pct(x.emails, tot)}</td><td>${x.ai_auto}</td><td>${x.ai_approved}</td><td>${x.you}</td><td>${x.skipped}</td><td>${sec(x.avg_response_sec)}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty" style="padding:30px"><i data-lucide="bar-chart-3"></i><p>No emails in the last 30 days yet. Numbers appear here once real emails come in.</p></div>';
+    volumeChart('dailyChart'); productBars('#productBars2');
+  }
+
+  // ---------------- Setup: status, checklist, connect, health ----------------
+  async function loadStatus(force) { if (S.status && !force) return S.status; S.status = await B.admin({ action: 'status', store_id: S.store.id }); return S.status; }
+  function checks(st) {
+    const h = st.health || {}, mail = st.connections || [], okMail = mail.filter((c) => c.status === 'active');
+    const lastCheck = h.last_mail_check ? Date.now() - new Date(h.last_mail_check) : null;
+    return [
+      { ok: demo || !!S.me?.mfa_required, name: 'Login is on', text: demo || S.me?.mfa_required ? 'Nobody gets in without an invitation, a password and a second code.' : 'The second code is switched off in the database. Turn it back on before going live: see SETUP.md, "If something goes wrong".' },
+      { ok: st.encryption_ready, name: 'Keys are stored encrypted', text: st.encryption_ready ? 'The key that locks your saved keys is in place.' : 'The key that locks saved keys is missing. Run 003_settings_in_database.sql in Supabase (SETUP.md, step 1).' },
+      { ok: st.has.ai, name: 'AI', text: st.has.ai ? (st.has.ai_shared ? 'Using the shared Claude key.' : 'Claude key saved for this store.') : 'Add a Claude API key.', go: 'connect' },
+      { ok: st.has.shopify, name: 'Shopify', text: st.has.shopify ? 'Connected: orders, tracking and address changes.' : 'Connect Shopify so orders can be looked up.', go: 'connect' },
+      { ok: st.has.reign, warn: st.has.reign && st.has.reign_meta?.mode === 'test', name: 'Reign', text: st.has.reign ? (st.has.reign_meta?.mode === 'test' ? 'Connected with a SANDBOX key: refunds and cancels move no real money. Swap to a live key to go live.' : 'Connected: memberships, refunds and cancels.') : 'Connect Reign so refunds and cancels really happen.', go: 'connect' },
+      { ok: okMail.length > 0, warn: !mail.length, skip: !mail.length, name: 'Email inbox', text: okMail.length ? `Connected: ${okMail.map((c) => c.email).join(', ')}.` : mail.length ? 'The inbox has a problem. Open Connect.' : 'No inbox connected. Paste mode works without one. Connect an inbox when you want emails read on their own.', go: 'connect' },
+      { ok: !mail.length || (lastCheck !== null && lastCheck < 10 * 60000), skip: !mail.length, name: 'Email check is running', text: !mail.length ? 'Starts once an inbox is connected.' : lastCheck === null ? 'No check has run yet. Was the schedule set up? (SETUP.md, step 5)' : `Last check ${ago(h.last_mail_check)}.`, go: 'health' },
+      { ok: !(h.stuck_jobs + h.unsure_sends + h.unsure_actions + h.mail_errors), name: 'Nothing stuck', text: h.stuck_jobs + h.unsure_sends + h.unsure_actions + h.mail_errors ? 'Something needs a look. Open Health.' : 'No stuck emails, unsure sends or unsure actions.', go: 'health' },
+    ];
+  }
+  const toDo = (list) => list.filter((c) => (!c.ok || c.warn) && !c.skip).length;      // a sandbox key is not "ready to go live"
+  async function renderChecklist() {
+    const el = $('#checklist'); el.innerHTML = '<p class="muted">Checking…</p>';
+    try {
+      const st = await loadStatus(true), list = checks(st);
+      // a green tick means it works now, not that it worked once: every connected service is asked
+      const names = { shopify: 'Shopify', reign: 'Reign', ai: 'AI' };
+      if (st.has.shopify || st.has.reign || st.has.ai) try { const t = await B.admin({ action: 'test', store_id: S.store.id, service: 'all' }); for (const x of t.results || []) { const c = list.find((y) => y.name === names[x.service]); if (c && c.ok && !x.ok) { c.ok = false; c.warn = false; c.text = x.detail; } } } catch { /* the saved state is still shown */ }
+      const left = toDo(list);
+      $('#navChecklist').hidden = !left; $('#navChecklist').textContent = left;
+      el.innerHTML = `<div class="action-box ${left ? '' : 'done'}"><i data-lucide="${left ? 'construction' : 'rocket'}"></i><div><b>${left ? `${left} thing${left === 1 ? '' : 's'} left before going live` : (st.connections || []).length ? 'Everything is green.' : 'Ready for Paste an Email.'}</b>${left ? '' : (st.connections || []).length ? ' You can go live.' : ' No inbox is connected, so nothing is read or sent on its own.'}</div></div>`
+        + list.map((c) => `<div class="check ${c.ok ? (c.warn ? 'warn' : 'ok') : c.skip || c.warn ? 'warn' : 'bad'}"><div class="check-ic"><i data-lucide="${c.ok && !c.warn ? 'check' : c.ok || c.skip || c.warn ? 'minus' : 'x'}"></i></div><div style="flex:1"><b>${c.name}</b><p class="muted">${esc(c.text)}</p></div>${!c.ok && c.go ? `<button class="btn sm" data-goto="${c.go}">Fix</button>` : ''}</div>`).join('');
+    } catch (e) { el.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+    icons();
+  }
+  $('#checklistRefresh').onclick = renderChecklist;
+
+  const PROVIDER = { imap: 'App password', google: 'Google sign-in', microsoft: 'Microsoft sign-in', atomic: 'Atomic (agents)' };
+  async function renderConnect() {
+    const el = $('#connectBody'); el.innerHTML = '<div class="card"><p class="muted">Loading…</p></div>';
+    let st; try { st = await loadStatus(true); } catch (e) { el.innerHTML = `<div class="card"><p class="muted">${esc(e.message)}</p></div>`; return; }
+    const can = owner(), back = new URLSearchParams(location.hash.split('?')[1] || '');
+    const note = back.get('connected') ? `<div class="action-box done"><i data-lucide="check-circle-2"></i><div>${esc(back.get('connected'))}</div></div>` : back.get('error') ? `<div class="action-box"><i data-lucide="alert-triangle"></i><div>${esc(back.get('error'))}</div></div>` : '';
+    if (back.get('connected') || back.get('error')) history.replaceState(null, '', location.pathname + '#connect');
+    const conn = (c) => `<div class="act-row" data-conn="${esc(c.id)}"><div><b>${esc(c.email)}</b> <span class="tag ${c.status === 'active' ? 'green' : 'red'}">${c.status === 'active' ? 'Connected' : 'Problem'}</span> <span class="tag">${PROVIDER[c.provider] || esc(c.provider)}</span><p class="muted">${c.last_error ? esc(c.last_error) : c.last_ok_at ? 'Last read ' + ago(c.last_ok_at) : 'Not read yet'} · reads mail from ${esc(fmtDate(c.start_at))} on</p></div>
+      <div class="row gap"><button class="btn ghost sm" data-c="test">Test</button>${can ? '<button class="btn ghost sm" data-c="older">Read older mail…</button><button class="btn red sm" data-c="off">Disconnect</button>' : ''}</div></div>`;
+    const svc = (key, name, ic, c, ok, sub, extra = '') => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${ic}"></i></div><div style="flex:1"><b>${name}</b></div><span class="tag ${ok ? 'green' : 'amber'}">${ok ? 'Connected' : 'Not connected'}</span></div><p class="muted">${sub}</p>${extra}<div class="row gap">${can ? `<button class="btn sm" data-svc="${key}"><i data-lucide="key-round"></i>${ok ? 'Change key' : 'Set up'}</button>` : ''}${ok ? `<button class="btn ghost sm" data-test="${key}">Test</button>` : ''}</div></div>`;
+    el.innerHTML = `${note}<div class="card"><div class="card-head"><div><h3><i data-lucide="mail" class="ic"></i> Email inbox</h3><p class="muted">The app only reads mail that arrives after you connect. It never deletes, moves or marks anything as read.</p></div></div>
+        ${(st.connections || []).map(conn).join('') || '<p class="muted">No inbox connected yet. Paste an Email works without one.</p>'}
+        ${can ? `<div class="connect-btns"><button class="btn" data-oauth="google"><i data-lucide="mail"></i>Connect Gmail</button><button class="btn" data-oauth="microsoft"><i data-lucide="mail"></i>Connect Outlook</button><button class="btn ghost" data-imap="yahoo">Yahoo</button><button class="btn ghost" data-imap="aol">AOL</button><button class="btn ghost" data-imap="zoho">Zoho</button><button class="btn ghost" data-imap="gmail_app">Gmail with app password</button><button class="btn ghost" data-imap="other">Other</button></div>` : '<p class="muted">Only the store owner can connect an inbox.</p>'}
+        <div class="action-box" style="margin-top:12px"><i data-lucide="info"></i><div><b>Atomic Mail (like support@presela.com):</b> Atomic does not offer a way to connect yet. Use <a class="link" data-goto="paste">Paste an Email</a> for that inbox. Nothing about that inbox is changed by this app.</div></div></div>
+      <div class="int-grid" style="margin-top:14px">
+        ${svc('ai', 'AI (Claude)', 'brain', '#a855f7', st.has.ai, st.has.ai_shared ? 'Using the shared key set in Supabase.' : 'Sorts emails and writes the drafts. Spending stops at your monthly limit.')}
+        ${svc('shopify', 'Shopify', 'shopping-bag', '#22c55e', st.has.shopify, 'Order facts, tracking and address changes. Never used to give money back.')}
+        ${svc('reign', 'Reign', 'crown', '#f59e0b', st.has.reign, 'Memberships and charges. Refunds and cancels, only when you click.', st.has.reign && st.has.reign_meta?.mode === 'test' ? '<p><span class="tag amber">SANDBOX key: no real money</span></p>' : '')}
+      </div>`;
+    icons();
+    const refresh = () => renderConnect();
+    $$('[data-oauth]', el).forEach((b) => (b.onclick = async () => { try { const r = await B.admin({ action: 'oauth_start', store_id: S.store.id, provider: b.dataset.oauth, return_to: location.origin + location.pathname }); if (/^https:\/\/(accounts\.google\.com|login\.microsoftonline\.com)\//.test(r.url)) location.href = r.url; } catch (e) { modal({ title: 'Sign-in is not set up yet', body: e.message, icon: 'plug-zap', tone: 'amber', confirm: 'OK', cancel: '' }); } }));
+    $$('[data-imap]', el).forEach((b) => (b.onclick = async () => {
+      const k = b.dataset.imap, pre = st.presets?.[k], other = k === 'other';
+      const v = await formModal({ title: `Connect ${pre?.label || 'another inbox'}`, icon: 'mail', confirm: 'Test & connect', intro: 'Use an <b>app password</b>, not your normal password. The app password is stored encrypted and can be deleted at your email company at any time.',
+        steps: other ? ['Ask your email company for the <b>IMAP</b> (incoming) and <b>SMTP</b> (outgoing) server names.', 'Make an app password there if they offer one.', 'Fill them in below.'] : [`${esc(pre?.help || '')}.`, 'Copy the app password it shows.', 'Paste it below.'],
+        note: pre?.note ? esc(pre.note) : '', fields: [{ key: 'email', label: 'Email address of the inbox', plain: 'Email address', type: 'email', required: true }, { key: 'password', label: 'App password', plain: 'App password', type: 'password', required: true },
+          ...(other ? [{ key: 'imapHost', label: 'Incoming server (IMAP)', plain: 'IMAP server', placeholder: 'imap.example.com', required: true }, { key: 'smtpHost', label: 'Outgoing server (SMTP)', plain: 'SMTP server', placeholder: 'smtp.example.com', required: true, help: 'Sending uses port 465.' }] : [])] });
+      if (!v) return; toast('Testing the inbox…', '', 'loader');
+      B.admin({ action: 'connect_imap', store_id: S.store.id, provider: k, email: v.email, password: v.password, custom: other ? { imapHost: v.imapHost, smtpHost: v.smtpHost } : {} }).then((r) => { toast(r.detail || 'Connected', '', 'check-circle'); refresh(); }).catch((e) => modal({ title: 'Not connected', body: e.message, icon: 'plug-zap', tone: 'red', confirm: 'OK', cancel: '' }));
+    }));
+    $$('[data-conn] [data-c]', el).forEach((b) => (b.onclick = async () => {
+      const id = b.closest('[data-conn]').dataset.conn;
+      if (b.dataset.c === 'test') { b.disabled = true; return B.admin({ action: 'test', store_id: S.store.id, connection_id: id }).then((r) => { const x = r.results[0]; toast(x.detail, x.ok ? '' : 'red', x.ok ? 'check-circle' : 'plug-zap'); refresh(); }).catch(fail); }
+      if (b.dataset.c === 'off') { if (!(await modal({ title: 'Disconnect this inbox?', body: 'The saved sign-in is deleted and reading stops. Nothing in the inbox is changed.', icon: 'unplug', tone: 'red', confirm: 'Disconnect' }))) return; return B.admin({ action: 'disconnect_mail', store_id: S.store.id, connection_id: id }).then(refresh).catch(fail); }
+      const d = await modal({ title: 'Read older mail', body: 'Pick a start date (up to 60 days back). Emails from then on get drafts. Nothing is sent by this.', icon: 'history', confirm: 'Read from this date', input: 'YYYY-MM-DD', inputType: 'date' });
+      if (d) B.admin({ action: 'set_mail_start', store_id: S.store.id, connection_id: id, start_at: new Date(d + 'T00:00').toISOString() }).then(() => { toast('Will read from ' + d, '', 'history'); refresh(); }).catch(fail);
+    }));
+    const FORMS = {
+      ai: { title: 'Connect the AI', icon: 'brain', steps: ['Open <b>console.anthropic.com</b> and log in.', 'Go to <b>API keys</b> → <b>Create key</b>. Set a low monthly spend limit there too.', 'Copy the key and paste it below.'], fields: [{ key: 'key', label: 'Claude API key', plain: 'The key', type: 'password', required: true, saved: st.has.ai && !st.has.ai_shared }] },
+      reign: { title: 'Connect Reign', icon: 'crown', steps: ['In Reign open <b>Developers → API Keys → Create key</b>.', 'Tick only <b>read</b>, <b>refunds</b> and <b>subscriptions</b>. Do not tick write.', 'The key is shown once. Paste it below right away.'], note: 'A key that starts with <code>reign_test_</code> is a sandbox key: nothing real is touched. Use that one first.', fields: [{ key: 'key', label: 'Reign API key', plain: 'The key', type: 'password', required: true, saved: st.has.reign }] },
+      shopify: { title: 'Connect Shopify', icon: 'shopping-bag', steps: ['In Shopify admin open <b>Settings → Apps → Develop apps → Build apps in Dev Dashboard</b>. There: <b>Apps → Create app → Start from Dev Dashboard</b>. Name it Support AI.', 'Open <b>Versions</b>. Under Scopes pick <b>read_orders, write_orders, read_customers</b> (add <b>read_all_orders</b> to see orders older than 60 days). Click <b>Release</b>.', 'On the app\'s page click <b>Install app</b> and pick this store.', 'Open <b>Settings</b> and copy the <b>Client ID</b> and <b>Client secret</b>.'],
+        fields: [{ key: 'shopify_domain', label: 'Store address', plain: 'Store address', placeholder: 'your-store.myshopify.com', value: S.store.shopify_domain || '', required: true, help: 'The .myshopify.com address (Settings → Domains), not the public website.' }, { key: 'client_id', label: 'Client ID', type: 'password', saved: st.has.shopify, optional: true }, { key: 'client_secret', label: 'Client secret', type: 'password', saved: st.has.shopify, optional: true }, { key: 'admin_token', label: 'Or: Admin API token (older apps, starts shpat_)', type: 'password', optional: true }] },
+    };
+    $$('[data-svc]', el).forEach((b) => (b.onclick = async () => {
+      const k = b.dataset.svc, f = FORMS[k]; const v = await formModal({ ...f, confirm: 'Test & save', intro: 'The key is tested first and only saved if it works. It is stored encrypted and never shown again.' }); if (!v) return;
+      try {
+        const r = await B.admin({ action: 'save_keys', store_id: S.store.id, service: k, secrets: v }); if (r.store) Object.assign(S.store, r.store); toast((r.detail || 'Saved') + (r.retried ? ` ${r.retried} stuck email${r.retried === 1 ? ' is' : 's are'} being tried again.` : ''), '', 'check-circle'); refresh();
+      } catch (e) { modal({ title: 'Not saved', body: e.message, icon: 'plug-zap', tone: 'red', confirm: 'OK', cancel: '' }); }
+    }));
+    $$('[data-test]', el).forEach((b) => (b.onclick = () => { b.disabled = true; B.admin({ action: 'test', store_id: S.store.id, service: b.dataset.test }).then((r) => { const x = r.results[0]; toast(x.detail, x.ok ? '' : 'red', x.ok ? 'check-circle' : 'plug-zap'); }).catch(fail).finally(() => (b.disabled = false)); }));
+  }
+
+  async function renderHealth() {
+    const el = $('#healthBody'); el.innerHTML = '<div class="card"><p class="muted">Loading…</p></div>';
+    let st, errs = []; try { st = await loadStatus(true); errs = await B.events(S.store.id, 'error'); } catch (e) { el.innerHTML = `<div class="card"><p class="muted">${esc(e.message)}</p></div>`; return; }
+    const h = st.health || {}, s = S.data?.stats || {}, lim = Number(S.store.ai_monthly_limit_usd || 0), month = Number(s.ai_cost_month || 0);
+    el.innerHTML = `<div class="kpis">${kpi('Last email check', h.last_mail_check ? ago(h.last_mail_check) : 'never', 'refresh-cw', h.last_mail_check && Date.now() - new Date(h.last_mail_check) < 600000 ? '#22c55e' : '#f59e0b')}${kpi('Stuck emails', h.stuck_jobs ?? 0, 'alert-triangle', h.stuck_jobs ? '#ef4444' : '#22c55e')}${kpi('Waiting (paused, key, limit)', h.waiting_jobs ?? 0, 'hourglass', h.waiting_jobs ? '#f59e0b' : '#22c55e')}
+      ${kpi('Not-sure sends', h.unsure_sends ?? 0, 'circle-help', h.unsure_sends ? '#ef4444' : '#22c55e')}${kpi('Not-sure actions', h.unsure_actions ?? 0, 'circle-help', h.unsure_actions ? '#ef4444' : '#22c55e')}${kpi('AI cost today', '$' + Number(s.ai_cost_today || 0).toFixed(2), 'coins', '#3b82f6', `$${month.toFixed(2)} of $${lim} this month`)}</div>
+      <div class="grid-2"><div class="card"><div class="card-head"><div><h3>Inboxes</h3></div><button class="btn sm" id="checkNow"><i data-lucide="refresh-cw"></i>Check now</button></div>${(st.connections || []).map((c) => `<div class="act-row"><div><b>${esc(c.email)}</b> <span class="tag ${c.status === 'active' ? 'green' : 'red'}">${c.status === 'active' ? 'OK' : 'Problem'}</span><p class="muted">${c.last_error ? esc(c.last_error) : 'Last read ' + (c.last_ok_at ? ago(c.last_ok_at) : 'never')}</p></div></div>`).join('') || '<p class="muted">No inbox connected. Paste mode needs none.</p>'}</div>
+      <div class="card"><div class="card-head"><div><h3>Problems in the last days</h3></div></div><ul class="feed compact">${errs.map((f) => `<li class="feed-item"><div class="feed-icon t-escalated"><i data-lucide="alert-triangle"></i></div><div class="feed-body"><div class="feed-title">${esc(f.title)}</div><div class="feed-sub">${esc(f.sub || '')}</div></div><div class="feed-time">${ago(f.created_at)}</div></li>`).join('') || '<li class="muted" style="padding:10px">No problems recorded.</li>'}</ul></div></div>`;
+    $('#checkNow').onclick = () => { const b = $('#checkNow'); b.disabled = true; B.checkNow(S.store.id).then((r) => { const n = (r.inboxes || []).reduce((a, i) => a + (i.saved || 0), 0); toast(`Checked. ${n} new email${n === 1 ? '' : 's'}, ${r.jobs?.done ?? 0} drafted.`, '', 'inbox'); return reload(true).then(renderHealth); }).catch(fail).finally(() => (b.disabled = false)); };
     icons();
   }
 
-  // ---------- Playbook ----------
-  function saveCats() { store.set('categories_v2', D.CATEGORIES.map(({ id, name, icon, color, mode, rule, example }) => ({ id, name, icon, color, mode, rule, example }))); }
+  // ---------------- Playbook + Auto-send ----------------
   function renderPlaybook() {
-    $('#playbookList').innerHTML = D.CATEGORIES.map(c => `<div class="rule" data-id="${c.id}">
-      <div><div class="rule-name"><span class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></span><input type="text" class="f-name" value="${esc(c.name)}"></div>
-        <p class="muted" style="margin-top:10px">${D.tickets.filter(t => t.category === c.id).length} emails this week</p></div>
-      <div><label>Rule</label><textarea rows="5" class="f-rule">${esc(c.rule)}</textarea></div>
-      <div><label>Example reply</label><textarea rows="5" class="f-ex">${esc(c.example)}</textarea></div></div>`).join('');
-    document.querySelectorAll('.rule').forEach(r => r.querySelectorAll('input,textarea').forEach(i => i.onchange = () => {
-      const c = catOf(r.dataset.id); c.name = r.querySelector('.f-name').value; c.rule = r.querySelector('.f-rule').value; c.example = r.querySelector('.f-ex').value; saveCats(); if (B.live) B.savePlaybook(B.storeId, c); toast('Playbook saved', '', 'save');
+    $('#playbookList').innerHTML = S.cats.map((c) => `<div class="rule" data-id="${esc(c.id)}">
+      <div><div class="rule-name"><span class="auto-icon" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i></span><input type="text" class="f-name" value="${esc(c.name)}" ${owner() ? '' : 'disabled'}></div>
+        <p class="muted" style="margin-top:10px">${S.tickets.filter((t) => t.category === c.id).length} loaded thread(s) of this type</p>
+        ${owner() ? `<div class="row gap" style="flex-wrap:wrap;margin-top:10px"><button class="btn sm" data-p="save"><i data-lucide="save"></i>Save</button><button class="btn ghost sm" data-p="test"><i data-lucide="flask-conical"></i>Test on an old email</button><button class="btn ghost sm" data-p="undo"><i data-lucide="undo-2"></i>Undo last change</button>${c.custom ? '<button class="btn red sm" data-p="del"><i data-lucide="trash-2"></i></button>' : ''}</div>` : ''}</div>
+      <div><label>Rule</label><textarea rows="6" class="f-rule" ${owner() ? '' : 'disabled'}>${esc(c.rule)}</textarea></div>
+      <div><label>Example reply</label><textarea rows="6" class="f-ex" ${owner() ? '' : 'disabled'}>${esc(c.example)}</textarea></div></div>`).join('') || '<div class="empty" style="padding:30px"><i data-lucide="book-open"></i><p>No email types yet.</p></div>';
+    $$('#playbookList .rule').forEach((r) => $$('[data-p]', r).forEach((b) => (b.onclick = async () => {
+      const c = catOf(r.dataset.id), item = { id: c.id, name: $('.f-name', r).value, rule: $('.f-rule', r).value, example: $('.f-ex', r).value };
+      try {
+        if (b.dataset.p === 'save') { const x = await B.admin({ action: 'save_playbook', store_id: S.store.id, item }); Object.assign(c, x.item); toast('Saved. New emails use this rule from now on.', '', 'save'); }
+        if (b.dataset.p === 'undo') { const x = await B.admin({ action: 'undo_playbook', store_id: S.store.id, playbook_id: c.id }); if (x.item) Object.assign(c, x.item); toast('Last change undone', '', 'undo-2'); renderPlaybook(); }
+        if (b.dataset.p === 'del') { if (!(await modal({ title: `Delete "${c.name}"?`, icon: 'trash-2', tone: 'red', confirm: 'Delete' }))) return; await B.admin({ action: 'delete_playbook', store_id: S.store.id, playbook_id: c.id }); S.cats = S.cats.filter((x) => x.id !== c.id); renderPlaybook(); }
+        if (b.dataset.p === 'test') {
+          const old = S.tickets.filter((t) => t.status !== 'skipped' && t.thread.some((m) => m.from === 'customer')); if (!old.length) return toast('There is no old email to test on yet.', '', 'info');
+          const pick = old.find((t) => t.category === c.id) || old[0];
+          b.disabled = true; toast('Writing a test draft…', '', 'loader');
+          const x = await B.admin({ action: 'test_rule', store_id: S.store.id, ticket_id: pick.id, item }).finally(() => (b.disabled = false));
+          await modal({ title: 'Test draft (nothing was saved or sent)', icon: 'flask-conical', confirm: 'OK', cancel: '', wide: true, html: `<p class="muted">Tested on: <b>${esc(pick.customer.name)}</b> · ${esc(pick.subject)}<br>Sorted as: <b>${esc(catOf(x.category).name)}</b></p><div class="msg"><p>${esc(lastIn(pick)?.text || '')}</p></div>${flagList(x.flags)}<pre class="draft-preview">${esc(x.draft)}</pre>` });
+        }
+      } catch (e) { fail(e); }
+    })));
+    icons();
+  }
+  $('#addRule').onclick = async () => {
+    if (!owner()) return toast('Only the store owner can add email types.', 'red');
+    const v = await formModal({ title: 'New email type', icon: 'tag', confirm: 'Add type', intro: 'The AI starts sorting emails into this type. It starts on Draft.', fields: [{ key: 'name', label: 'Name', plain: 'A name', placeholder: 'e.g. Wholesale question', required: true }, { key: 'rule', label: 'Rule', type: 'textarea', placeholder: 'What should the reply say or never say?' }, { key: 'example', label: 'Example reply', type: 'textarea', rows: 5, placeholder: 'Hi {first_name},\n\n…' }] });
+    if (!v) return; B.admin({ action: 'save_playbook', store_id: S.store.id, item: v }).then((x) => { S.cats.push(x.item); toast('Email type added and saved', '', 'tag'); renderPlaybook(); }).catch(fail);
+  };
+  const NEVER = ['refund', 'multi_refund', 'cancel_vip', 'unknown_charge', 'never_signed_up', 'chargeback'];
+  function renderAutomations() {
+    const rd = Object.fromEntries((S.data?.readiness || []).map((r) => [r.category, r]));
+    $('#autoList').innerHTML = `<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Auto-send unlocks for one email type after <b>50 approved drafts</b> with at least <b>90% sent unchanged</b>, and even then only when you switch it on. Refunds, cancels, charge questions and chargebacks can <b>never</b> send on their own. Daily cap: ${esc(S.store?.auto_daily_cap ?? 50)} emails.</div></div>`
+      + S.cats.map((c) => { const never = NEVER.includes(c.id) || !!c.action_type, r = rd[c.id] || { reviewed: 0, unchanged: 0 }, ready = r.reviewed >= 50 && r.unchanged / r.reviewed >= 0.9;
+        return `<div class="auto-row"><div class="auto-icon" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${never ? '<i data-lucide="lock" class="ic"></i> Always needs you. Can never send on its own.' : `${r.reviewed} of 50 drafts reviewed · ${pct(r.unchanged, r.reviewed)} sent unchanged ${ready ? '· <span style="color:var(--green)">ready</span>' : ''}`}</p></div>
+          <div class="seg" data-id="${esc(c.id)}">${[['auto', 'Auto-send'], ['draft', 'Draft'], ['human', 'Always me']].map(([m, l]) => `<button data-m="${m}" class="${c.mode === m ? 'active' : ''}" ${m === 'auto' && (never || !ready) && c.mode !== 'auto' ? 'data-locked="1"' : ''}>${m === 'auto' && (never || !ready) && c.mode !== 'auto' ? '<i data-lucide="lock" class="ic"></i>' : ''}${l}</button>`).join('')}</div></div>`; }).join('');
+    $$('#autoList .seg button').forEach((b) => (b.onclick = async () => {
+      const c = catOf(b.closest('.seg').dataset.id); if (!owner()) return toast('Only the store owner can change this.', 'red');
+      if (b.dataset.m === 'auto' && c.mode !== 'auto' && !b.dataset.locked && !(await modal({ title: `Let "${c.name}" send on its own?`, body: 'Replies of this type go out without you, when the draft passes every check. You can switch it back at any time, and Pause AI stops everything.', icon: 'workflow', tone: 'amber', confirm: 'Turn on auto-send' }))) return;
+      B.admin({ action: 'save_playbook', store_id: S.store.id, item: { id: c.id, mode: b.dataset.m } }).then((x) => { Object.assign(c, x.item); toast(`${c.name}: ${b.textContent.trim()}`, '', 'workflow'); renderAutomations(); }).catch((e) => modal({ title: 'Not switched on', body: e.message, icon: 'lock', tone: 'amber', confirm: 'OK', cancel: '' }));
     }));
     icons();
   }
-  $('#addRule').onclick = async () => { const n = await modal({ title: 'New email type', body: 'The AI will start sorting emails into this type.', icon: 'tag', confirm: 'Add type', input: 'e.g. Wholesale inquiry' }); if (!n) return; D.CATEGORIES.push({ id: 'c' + Date.now(), name: n, icon: 'tag', color: '#8b5cf6', mode: 'draft', rule: '', example: 'Hi {first_name},\n\n\n\nPresela Support' }); saveCats(); renderPlaybook(); };
 
-  // ---------- Automations ----------
-  function renderAutomations() {
-    $('#autoList').innerHTML = '<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Everything starts on <b>Draft</b>. Refunds, cancels, replacements and chargeback refunds <b>never run automatically</b>. You press Take action.</div></div>' + D.CATEGORIES.map(c => `<div class="auto-row"><div class="auto-icon" style="color:${c.color}"><i data-lucide="${c.icon}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${c.mode === 'auto' ? 'AI sends the reply on its own' : c.mode === 'draft' ? 'AI drafts, you click send' : 'Always goes to you'}${c.action ? ' · <span style="color:var(--amber)">Action (' + esc(c.action) + ') always needs your click</span>' : ''}</p></div>
-      <div class="seg" data-id="${c.id}">${['auto', 'draft', 'human'].map(m => `<button data-m="${m}" class="${c.mode === m ? 'active' : ''}">${{ auto: 'Auto-send', draft: 'Draft', human: 'Human' }[m]}</button>`).join('')}</div></div>`).join('');
-    document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => { const c = catOf(s.dataset.id); c.mode = b.dataset.m; saveCats(); if (B.live) B.savePlaybook(B.storeId, c); renderAutomations(); toast(`${c.name} → ${b.textContent}`, '', 'workflow'); }));
+  // ---------------- Settings (and people) ----------------
+  async function renderSettings() {
+    const st = S.store, el = $('#settingsBody'), can = owner();
+    const f = [['rep_hourly_rate', 'Hourly rate of a support rep ($)', 'Money saved = hours saved × this rate − real AI cost.', 'number'], ['minutes_per_email', 'Minutes a person takes per email', 'Used for hours saved.', 'number'],
+      ['ai_monthly_limit_usd', 'Monthly AI limit ($)', 'When reached, drafting stops. Emails keep being saved and wait.', 'number'], ['auto_daily_cap', 'Most auto-sent emails per day', 'A safety cap for auto-send.', 'number'], ['thread_daily_cap', 'Most auto replies per thread per day', 'Stops reply loops.', 'number'],
+      ['retention_days', 'Delete handled emails after (days)', 'Leave blank to keep them. Minimum 7.', 'number'], ['membership_name', 'What the membership is called', 'Used when explaining a charge.', 'text'], ['signature', 'Email signature', 'How replies are signed.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select'], ['timezone', 'Your time zone', 'Decides when "today" starts in the numbers.', 'zone'],
+      ['alert_topic', 'Phone alerts: your private topic', 'Install the free "ntfy" app, subscribe to a hard-to-guess topic name (12+ letters and numbers), and type the same name here. Alerts never contain customer details.', 'text']];
+    el.innerHTML = `<div class="card"><div class="card-head"><h3>Limits and wording</h3>${can ? '' : '<span class="tag">Only the owner can change these</span>'}</div><div class="settings">${f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'zone' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${[...new Set([st[k] || 'America/Los_Angeles', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Berlin', 'Australia/Sydney'])].map((o) => `<option value="${esc(o)}" ${st[k] === o ? 'selected' : ''}>${esc(o.replace(/_/g, ' '))}</option>`).join('')}</select>` : type === 'select' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${['Friendly & short', 'Professional', 'Warm & detailed'].map((o) => `<option ${st[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(st[k] ?? '')}" ${can ? '' : 'disabled'} ${type === 'number' ? 'min="0" step="any"' : ''}>`}${k === 'alert_topic' && can ? ' <button class="btn ghost sm" id="testAlert" style="margin-top:6px">Send a test alert</button>' : ''}</div>`).join('')}</div></div>
+      <div class="card" style="margin-top:14px"><div class="card-head"><div><h3><i data-lucide="users" class="ic"></i> People</h3><p class="muted">Invite only. Helpers can answer emails. Only owners can refund, cancel, change keys or invite.</p></div>${can ? '<button class="btn sm" id="inviteBtn"><i data-lucide="user-plus"></i>Invite</button>' : ''}</div><div id="people"><p class="muted">Loading…</p></div></div>`;
+    $$('#settingsBody [data-k]').forEach((i) => (i.onchange = () => { const v = i.type === 'number' ? (i.value === '' ? null : +i.value) : i.value; B.admin({ action: 'save_settings', store_id: st.id, settings: { [i.dataset.k]: v } }).then((r) => { Object.assign(st, r.store); toast('Saved', '', 'save'); }).catch((e) => { fail(e); i.value = st[i.dataset.k] ?? ''; }); }));
+    if ($('#testAlert')) $('#testAlert').onclick = () => B.admin({ action: 'test_alert', store_id: st.id }).then(() => toast('Test alert sent. Check your phone.', '', 'bell-ring')).catch(fail);
+    if ($('#inviteBtn')) $('#inviteBtn').onclick = async () => { const v = await formModal({ title: 'Invite someone', icon: 'user-plus', confirm: 'Send invitation', fields: [{ key: 'email', label: 'Their email address', plain: 'An email address', type: 'email', required: true }, { key: 'role', label: 'What they can do', type: 'select', value: 'agent', options: [['agent', 'Helper: read and answer emails'], ['owner', 'Owner: everything, including refunds and keys']] }] }); if (v) B.admin({ action: 'invite', store_id: st.id, ...v }).then((r) => { toast(r.note, '', 'user-plus'); renderSettings(); }).catch(fail); };
+    icons();
+    try {
+      const s = await loadStatus(true);
+      $('#people').innerHTML = (s.people || []).map((p) => `<div class="act-row"><div><b>${esc(p.email)}</b> <span class="tag ${p.role === 'owner' ? 'amber' : ''}">${p.role === 'owner' ? 'Owner' : 'Helper'}</span></div>${can && p.email !== S.me?.email ? `<button class="btn red sm" data-remove="${esc(p.user_id)}">Remove</button>` : ''}</div>`).join('') + (s.invites || []).map((i) => `<div class="act-row"><div><b>${esc(i.email)}</b> <span class="tag blue">Invited, not joined yet</span></div><button class="btn ghost sm" data-uninvite="${esc(i.id)}">Cancel invite</button></div>`).join('') || '<p class="muted">Only the owner can see who has access.</p>';
+      $$('[data-remove]').forEach((b) => (b.onclick = async () => { if (await modal({ title: 'Remove this person?', body: 'They lose access to this store right away.', icon: 'user-x', tone: 'red', confirm: 'Remove' })) B.admin({ action: 'remove_member', store_id: st.id, user_id: b.dataset.remove }).then(renderSettings).catch(fail); }));
+      $$('[data-uninvite]').forEach((b) => (b.onclick = () => B.admin({ action: 'cancel_invite', store_id: st.id, invite_id: b.dataset.uninvite }).then(renderSettings).catch(fail)));
+    } catch (e) { $('#people').innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+  }
+
+  // ---------------- Store switcher ----------------
+  function renderSwitcher() {
+    const el = $('#storeSwitch'), c = S.store;
+    if (!c) { el.innerHTML = `<button class="brand store-btn" id="storeBtn"><div class="brand-logo"><i data-lucide="plus"></i></div><div class="store-txt"><div class="brand-name">Add your store</div><div class="brand-sub">Support AI</div></div></button>`; $('#storeBtn').onclick = addStore; return icons(); }
+    const col = color(c.color);
+    el.innerHTML = `<button class="brand store-btn" id="storeBtn" aria-haspopup="true"><div class="brand-logo" style="background:linear-gradient(135deg, ${col}, color-mix(in srgb, ${col} 55%, #a855f7))"><i data-lucide="bot"></i></div><div class="store-txt"><div class="brand-name">${esc(c.name)}</div><div class="brand-sub">Support AI</div></div><i data-lucide="chevrons-up-down" class="store-chev"></i></button>
+      <div class="store-menu" id="storeMenu" hidden>${S.stores.map((s) => `<button class="store-opt ${s.id === c.id ? 'on' : ''}" data-id="${esc(s.id)}"><span class="sdot" style="background:${color(s.color)}"></span><span>${esc(s.name)}<small>${esc(s.support_email)}</small></span>${s.id === c.id ? '<i data-lucide="check"></i>' : ''}</button>`).join('')}
+        ${S.me?.can_create_store ? '<div class="store-sep"></div><button class="store-opt" data-add><i data-lucide="plus-circle"></i><span>Add a store</span></button>' : ''}</div>`;
+    const menu = $('#storeMenu');
+    $('#storeBtn').onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+    $$('[data-id]', menu).forEach((b) => (b.onclick = () => { menu.hidden = true; if (b.dataset.id === S.store.id) return; S.store = S.stores.find((s) => s.id === b.dataset.id); ls.set('store', S.store.id); renderSwitcher(); loadStore(); }));
+    if ($('[data-add]', menu)) $('[data-add]', menu).onclick = () => { menu.hidden = true; addStore(); };
     icons();
   }
+  document.addEventListener('click', (e) => { const m = $('#storeMenu'); if (m && !m.hidden && !e.target.closest('#storeSwitch')) m.hidden = true; });
+  async function addStore() {
+    if (demo) return toast('Adding a store needs the real app, not the demo.', '', 'info');
+    const v = await formModal({ title: 'Add a store', icon: 'store', confirm: 'Create store', intro: 'Each store gets its own inbox, orders, playbook, keys and numbers. People invited to one store cannot see another.', fields: [{ key: 'name', label: 'Store name', plain: 'A name', required: true }, { key: 'support_email', label: 'Support email', plain: 'A support email', type: 'email', required: true, help: 'Shown as the sender name. Connecting the inbox is a separate step.' }] });
+    if (!v) return;
+    try { const r = await B.admin({ action: 'save_store', store: v }); S.me = await B.whoami(); S.stores = await B.stores(); S.store = S.stores.find((s) => s.id === r.store.id) || r.store; ls.set('store', S.store.id); renderSwitcher(); await loadStore(); go('checklist'); toast(`${v.name} created. Follow the checklist to connect it.`, '', 'store'); } catch (e) { fail(e); }
+  }
 
-  // ---------- Integrations ----------
-  function renderIntegrations() {
-    const ints = [
-      ['Atomic Mail', 'Reads and sends every email for the store.', 'mail', '#3b82f6', 'Next'],
-      ['AI model', 'Claude / Grok API. Categorizes, drafts and writes replies.', 'brain', '#a855f7', 'Next'],
-      ['Shopify', 'Order lookups, refunds, address changes, cancels.', 'shopping-bag', '#22c55e', 'Next'],
-      ['ParcelPanel', 'Live tracking status and ETAs.', 'truck', '#06b6d4', 'Next'],
-      ['Reign CRM', 'VIP membership lookups and instant cancels.', 'crown', '#f59e0b', 'Next'],
-      ['Supabase', 'Database + realtime live feed.', 'database', '#22c55e', 'Next'],
-      ['Phone alerts', 'Push / SMS when something is escalated.', 'bell-ring', '#ef4444', 'Later'],
-      ['Chargeback alerts', 'Ethoca / Verifi alerts once BIN & CAID arrive. Flags only, you decide.', 'shield-alert', '#ef4444', 'Later'],
-      ['Facebook & Instagram DMs', 'Answer comments and DMs with the same playbook.', 'message-circle', '#3b82f6', 'Later'],
-    ];
-    $('#intGrid').innerHTML = ints.map(([n, d, i, c, s]) => `<div class="int"><div class="int-top"><div class="int-logo" style="background:color-mix(in srgb, ${c} 18%, transparent);color:${c}"><i data-lucide="${i}"></i></div><div style="flex:1"><b>${n}</b></div><span class="tag ${s === 'Next' ? 'amber' : ''}">${s === 'Next' ? 'Phase 1' : 'Phase 2'}</span></div><p class="muted">${d}</p><button class="btn ghost sm" data-goto="stores"><i data-lucide="plug"></i>${['Atomic Mail', 'AI model', 'Shopify', 'Reign CRM'].includes(n) ? 'Set up in Stores' : 'Coming later'}</button></div>`).join('');
+  // ---------------- Render ----------------
+  function render() {
+    updateBadges();
+    if (!S.store) { $$('.view.active').forEach((v) => v.classList.remove('active')); $('#view-needs').classList.add('active'); $('#needsList').innerHTML = `<div class="empty" style="padding:50px"><i data-lucide="store"></i><p><b>No store yet.</b></p><p class="muted">Add your first store to begin.</p><button class="btn" id="firstStore" style="margin-top:10px">Add a store</button></div>`; $('#approveAll').hidden = true; $('#firstStore').onclick = addStore; return icons(); }
+    ({ needs: renderNeeds, paste: () => {}, inbox: renderInbox, live: () => renderFeed('#liveFeed'), customers: renderCustomers, dashboard: renderDashboard, analytics: renderAnalytics, checklist: renderChecklist, connect: renderConnect, playbook: renderPlaybook, automations: renderAutomations, health: renderHealth, settings: renderSettings }[S.view] || renderNeeds)();
     icons();
   }
+  window.App.go = go; window.App.render = render; window.App.reload = reload;
 
-  // ---------- Settings ----------
-  function renderSettings() {
-    const f = [['repHourly', 'Rep hourly rate ($/h)', 'Money saved = hours saved × this rate − AI cost.', 'number'],
-      ['minutesPerEmail', 'Minutes a human takes per email', 'Used for hours-saved.', 'number'], ['escalatePhone', 'Escalation phone number', 'Gets a text for chargebacks and angry customers.', 'text'],
-      ['signature', 'Email signature', 'Added to every reply.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select']];
-    $('#settingsForm').innerHTML = f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'select' ? `<select data-k="${k}">${['Friendly & short', 'Professional', 'Warm & detailed'].map(o => `<option ${settings[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(settings[k])}">`}</div>`).join('');
-    document.querySelectorAll('#settingsForm [data-k]').forEach(i => i.onchange = () => { settings[i.dataset.k] = i.type === 'number' ? +i.value : i.value; store.set('settings', settings); window.Stores.saveSettings(settings); toast('Settings saved', '', 'save'); });
+  // ---------------- Start ----------------
+  async function start(me) {
+    S.me = me || (await B.whoami());
+    S.stores = await B.stores();
+    S.store = S.stores.find((s) => s.id === ls.get('store', null)) || S.stores[0] || null;
+    $('#app').hidden = false; $('#demoBar').hidden = !demo; document.body.classList.toggle('is-demo', demo);
+    $('#signOut').hidden = demo; $('#signOut').onclick = () => window.Auth.signOut().then(() => location.reload());
+    renderSwitcher();
+    const first = (location.hash.match(/^#([a-z]+)/) || [])[1];
+    await loadStore(); go(TITLES[first] ? first : 'needs');
+    if (!demo) loadStatus().then((st) => { const left = toDo(checks(st)); $('#navChecklist').hidden = !left; $('#navChecklist').textContent = left; }).catch(() => {});
   }
-
-  function render(view) {
-    ({ dashboard: renderDashboard, live: () => renderFeed('#liveFeed'), inbox: renderInbox, approvals: () => cardList('#approvalList', 'pending', 'All caught up. No drafts waiting.'),
-      escalations: () => cardList('#escList', 'escalated', 'Nothing needs you right now.'), customers: renderCustomers, analytics: renderAnalytics, playbook: renderPlaybook,
-      automations: renderAutomations, integrations: renderIntegrations, settings: renderSettings, stores: () => window.Stores.onShow() }[view] || (() => {}))();
-    updateBadges(); icons();
-  }
-
-  window.App = { pushFeed, refreshLive, render, toast };
-
-  // ---------- Stores: load one store's data at a time ----------
-  const demoBackup = { tickets: D.tickets.slice(), days: D.days.map(d => ({ ...d })), cats: JSON.parse(JSON.stringify(D.CATEGORIES)) };
-  const blankDays = () => Array.from({ length: 14 }, (_, i) => ({ label: new Date(Date.now() - (13 - i) * 86400000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), automated: 0, manual: 0 }));
-  const setCats = (cats) => { D.CATEGORIES.length = 0; JSON.parse(JSON.stringify(cats)).forEach(c => D.CATEGORIES.push(c)); };
-  let loadSeq = 0;
-  async function loadStore(st) {
-    const my = ++loadSeq;
-    selectedTicket = null; selectedCustomer = null; newSince = 0; $('#newPill')?.remove(); inboxF.page = 1;
-    if (!st) { D.tickets.length = 0; feed.length = 0; $('#aiStatusSub').textContent = 'Add a store to begin'; render(document.querySelector('.view.active').id.replace('view-', '')); return; }
-    Object.assign(settings, { repHourly: +st.rep_hourly_rate || 17, minutesPerEmail: +st.minutes_per_email || 4, escalatePhone: st.escalate_phone || '', signature: st.signature || 'Support', tone: st.tone || 'Friendly & short' });
-    setPausedUI(!!st.paused, false);
-    if (B.enabled) {
-      $('#aiStatusSub').textContent = 'Loading ' + st.name + '…';
-      try {
-        await B.loadAll(D, st.id); if (my !== loadSeq) return;
-        feed.length = 0;
-        (B.events || []).slice().reverse().forEach(e => { pushFeed(e.type, e.title, e.sub || '', null); feed[0].time = new Date(e.created_at).getTime(); });
-        B.subscribe(st.id, async (e) => { if (st.id !== window.Stores.current()?.id) return; pushFeed(e.type, e.title, e.sub || '', null); if (e.ticket_id) await B.refreshTicket(e.ticket_id, D); refreshLive(true); if (e.type === 'escalated') toast(e.title, 'red', 'siren'); });
-        $('#aiStatusSub').textContent = 'Live · ' + st.name;
-      } catch (err) { console.error(err); $('#aiStatusSub').textContent = 'Supabase error'; toast('Supabase: ' + err.message, 'red', 'alert-triangle'); D.tickets.length = 0; feed.length = 0; }
-    } else if (st.id === 'demo') {
-      D.tickets.splice(0, D.tickets.length, ...demoBackup.tickets); D.days.splice(0, D.days.length, ...demoBackup.days); setCats(demoBackup.cats); seedFeed();
-      $('#aiStatusSub').textContent = 'Demo mode · simulated data';
-    } else {
-      D.tickets.length = 0; D.days.splice(0, D.days.length, ...blankDays()); setCats(demoBackup.cats); feed.length = 0;
-      $('#aiStatusSub').textContent = 'Demo mode · new store, no emails yet';
-    }
-    render(document.querySelector('.view.active').id.replace('view-', ''));
-  }
-  window.Stores.onChange((st) => loadStore(st));
-  if (B.enabled) { D.tickets.length = 0; D.days.splice(0, D.days.length, ...blankDays()); feed.length = 0; }   // never flash demo data in live mode
-  render('dashboard');
-  window.Stores.init().then(() => loadStore(window.Stores.current())).catch(err => { console.error(err); $('#aiStatusSub').textContent = 'Supabase error'; toast('Supabase: ' + err.message, 'red', 'alert-triangle'); });
+  $('#exitDemo').onclick = () => { sessionStorage.removeItem('psa_demo'); location.reload(); };
+  icons();
+  if (demo) { if (!window.LiveBackend.enabled) $('#exitDemo').hidden = true; start().catch((e) => { console.error(e); fail(e); }); }
+  else { window.Auth.init((me) => start(me).catch((e) => { console.error(e); fail(e); })); window.Auth.ensure(); }
 })();
