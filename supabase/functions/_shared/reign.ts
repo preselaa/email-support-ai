@@ -92,17 +92,29 @@ export class Reign {
   /** The customer with exactly this email (Reign's search is "contains", so it is filtered again here). */
   async findCustomer(email: string): Promise<Any | null> {
     const e = email.trim().toLowerCase(); if (!e) return null;
-    const rows = await this.list(`/v1/customers?pageSize=50&email=${encodeURIComponent(e)}`, 1);
-    return rows.find((c) => String(c.email ?? '').toLowerCase() === e) ?? null;
+    // short addresses match many others ("n@gmail.com"), so keep paging until the exact one turns up
+    let token: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const j = await this.call('GET', `/v1/customers?pageSize=500&email=${encodeURIComponent(e)}${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
+      const hit = (j?.data ?? []).find((c: Any) => String(c.email ?? '').toLowerCase() === e);
+      if (hit) return hit;
+      token = j?.nextPageToken; if (!token) return null;
+    }
+    throw new ReignError(0, 'TOO_MANY', 'Too many customers in Reign match this address to be sure. Look this one up inside Reign.');
   }
 
   mapCharge(o: Any): Charge {
-    const total = o.total as Money | null, refunded = o.refundedAmount as Money | null;
+    const total = o.total as Money | null;
+    // Reign records a same-day refund as a "void". For the customer it is the same: the money went back.
+    const back = cents(o.refundedAmount) + cents(o.voidedAmount), refunded: Money | null = back ? { amount: back, currency: o.refundedAmount?.currency ?? o.voidedAmount?.currency ?? total?.currency ?? 'USD' } : null;
     const sameCurrency = !total || [o.refundedAmount, o.voidedAmount, o.canceledAmount].every((m: Any) => !m || !m.amount || m.currency === total.currency);
     const left = total && sameCurrency ? Math.max(0, cents(total) - cents(o.refundedAmount) - cents(o.voidedAmount) - cents(o.canceledAmount)) : 0;
-    return { orderId: o.id, createdAt: o.createdAt ?? null, total, refunded: refunded && refunded.amount ? refunded : null, refundable: o.chargedBack ? 0 : left,
+    return { orderId: o.id, createdAt: o.createdAt ?? null, total, refunded, refundable: o.chargedBack ? 0 : left,
       isMembership: !!o.subscriptionId, billingCycle: o.billingCycle ?? null, shopifyOrderNumber: o.shopifyOrderNumber != null ? String(o.shopifyOrderNumber) : null, chargedBack: !!o.chargedBack };
   }
+
+  /** The states in which a membership still charges the customer. ("salvage" = active, the last charge failed and is being tried again.) */
+  static live(status: string | null) { return !['canceled', 'never_enrolled', 'never_approved'].includes(status ?? ''); }
 
   async order(orderId: string): Promise<Charge> { return this.mapCharge(await this.call('GET', `/v1/orders/${encodeURIComponent(orderId)}`)); }
 
@@ -122,9 +134,9 @@ export class Reign {
   }
 
   /** Give money back on one order. amountCents must already be checked against what is left to refund. */
-  async refund(orderId: string, amount: Money, reason: string, idempotencyKey: string): Promise<{ id: string | null; outcome: 'refunded' | 'voided' | 'pending'; amount: Money; warnings: string[] }> {
+  async refund(orderId: string, amount: Money, reason: string, idempotencyKey: string): Promise<{ id: string | null; outcome: 'refunded' | 'voided' | 'pending' | null; amount: Money; warnings: string[] }> {
     const j = await this.call('POST', `/v1/orders/${encodeURIComponent(orderId)}/refund`, { idempotencyKey, body: { amount, reason: reason.slice(0, 500) } });
-    return { id: j?.id ?? null, outcome: j?.outcome, amount: j?.amount ?? amount, warnings: j?.warnings ?? [] };
+    return { id: j?.id ?? null, outcome: j?.outcome ?? null, amount: j?.amount ?? amount, warnings: j?.warnings ?? [] };
   }
 
   /** Cancel exactly one membership. */

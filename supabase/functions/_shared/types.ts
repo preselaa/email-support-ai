@@ -13,7 +13,7 @@ export interface FileStore {
   remove(paths: string[]): Promise<void>;
 }
 
-export type Caller = { userId: string; email: string; aal: string } | null;
+export type Caller = { userId: string; email: string; aal: string; emailConfirmed: boolean } | null;      // emailConfirmed: they proved the address is theirs
 
 export interface Deps {
   db: Db;
@@ -25,7 +25,7 @@ export interface Deps {
   // builds the right mail plug for a saved connection (tests swap in a fake)
   mail: (conn: Any, secret: Any) => Promise<MailPlug> | MailPlug;
   verifyUser: (bearer: string) => Promise<Caller>;
-  inviteUser?: (email: string) => Promise<void>;
+  inviteUser?: (email: string) => Promise<'sent' | 'exists'>;
 }
 
 // ---------- Mail ----------

@@ -231,6 +231,12 @@ alter table actions add column if not exists note text;
 alter table actions add column if not exists confirmed_at timestamptz;
 alter table actions add column if not exists updated_at timestamptz not null default now();
 -- one action in progress per order or membership: a second click finds the first one instead of starting another
+-- old to-dos belong to a customer too, so they show beside the right thread
+update actions a set customer_id = t.customer_id from tickets t where a.ticket_id = t.id and a.customer_id is null;
+-- deleting old emails must never delete the memory of a refund: the action stays, without its thread
+alter table actions drop constraint if exists actions_ticket_id_fkey;
+alter table actions add constraint actions_ticket_id_fkey foreign key (ticket_id) references tickets(id) on delete set null;
+create index if not exists actions_customer_idx on actions (store_id, customer_id);
 drop index if exists actions_one_live_per_target;
 create unique index actions_one_live_per_target on actions (store_id, target_key)
   where target_key is not null and status in ('todo','running','unknown');
@@ -301,32 +307,33 @@ select s.id as store_id,
   (select count(*) from tickets t where t.store_id = s.id and t.status = 'pending')::int as pending,
   (select count(*) from tickets t where t.store_id = s.id and t.status = 'escalated')::int as escalated,
   (select count(*) from tickets t where t.store_id = s.id and t.status = 'open')::int as processing,
-  rt.ai_auto_today, rt.ai_approved_today, rt.you_today, rt.skipped_today, rt.avg_response_sec,
+  o.ai_auto_today, o.ai_approved_today, o.you_today, rt.skipped_today, rt.avg_response_sec,
   o.replies_30d,
   round(o.replies_30d * s.minutes_per_email / 60.0, 1) as hours_saved_30d,
   c.ai_cost_30d,
   round(o.replies_30d * s.minutes_per_email / 60.0 * s.rep_hourly_rate - c.ai_cost_30d, 2) as money_saved_30d,
   c.ai_cost_today, c.ai_cost_month,
-  (select count(*) from actions a where a.store_id = s.id and a.type in ('refund','refund_last_charge') and a.status in ('done','done_manual') and a.confirmed_at >= now() - interval '30 days')::int as refunds_30d,
-  (select coalesce(sum(a.amount_cents), 0) from actions a where a.store_id = s.id and a.type in ('refund','refund_last_charge') and a.status in ('done','done_manual') and a.confirmed_at >= now() - interval '30 days')::int as refund_cents_30d,
-  (select count(*) from actions a where a.store_id = s.id and a.type = 'cancel_vip' and a.status in ('done','done_manual') and a.confirmed_at >= now() - interval '30 days')::int as vip_cancels_30d
+  (select count(*) from actions a where a.store_id = s.id and a.type in ('refund','refund_last_charge') and a.status in ('done','done_manual') and coalesce(a.detail->>'sandbox', 'false') <> 'true' and a.confirmed_at >= now() - interval '30 days')::int as refunds_30d,
+  (select coalesce(sum(a.amount_cents), 0) from actions a where a.store_id = s.id and a.type in ('refund','refund_last_charge') and a.status in ('done','done_manual') and coalesce(a.detail->>'sandbox', 'false') <> 'true' and a.confirmed_at >= now() - interval '30 days')::int as refund_cents_30d,
+  (select count(*) from actions a where a.store_id = s.id and a.type = 'cancel_vip' and a.status in ('done','done_manual') and coalesce(a.detail->>'sandbox', 'false') <> 'true' and a.confirmed_at >= now() - interval '30 days')::int as vip_cancels_30d
 from stores s
 cross join lateral (select (date_trunc('day', now() at time zone s.timezone) at time zone s.timezone) as day_start) d
 cross join lateral (
   select count(*)::int as emails_today, count(distinct t.customer_id)::int as customers_today
-  from tickets t where t.store_id = s.id and t.status <> 'skipped' and t.created_at >= d.day_start
+  from messages m join tickets t on t.id = m.ticket_id where m.store_id = s.id and m.direction = 'in' and m.auto_kind is null and m.created_at >= d.day_start
 ) td
 cross join lateral (
-  select (count(*) filter (where t.resolution = 'ai_auto'))::int as ai_auto_today,
-         (count(*) filter (where t.resolution = 'ai_approved'))::int as ai_approved_today,
-         (count(*) filter (where t.resolution in ('you_edited','you_wrote')))::int as you_today,
-         (count(*) filter (where t.resolution = 'skipped'))::int as skipped_today,
+  select (count(*) filter (where t.resolution = 'skipped'))::int as skipped_today,
          coalesce(avg(t.first_response_sec) filter (where t.resolution <> 'skipped'), 0)::int as avg_response_sec
   from tickets t where t.store_id = s.id and t.resolved_at >= d.day_start
 ) rt
 cross join lateral (
-  select count(*)::int as replies_30d from messages m
-  where m.store_id = s.id and m.direction = 'out' and m.created_at >= now() - interval '30 days'
+  -- counted from the replies themselves, so a customer writing back does not take an earlier reply out of the numbers
+  select count(*)::int as replies_30d,
+         (count(*) filter (where m.sent_by = 'ai' and m.created_at >= d.day_start))::int as ai_auto_today,
+         (count(*) filter (where m.sent_by = 'human' and m.unchanged and m.created_at >= d.day_start))::int as ai_approved_today,
+         (count(*) filter (where m.sent_by = 'human' and m.unchanged is not true and m.created_at >= d.day_start))::int as you_today
+  from messages m where m.store_id = s.id and m.direction = 'out' and m.created_at >= now() - interval '30 days'
 ) o
 cross join lateral (
   select coalesce(round(sum(u.cost_usd) filter (where u.created_at >= now() - interval '30 days'), 2), 0) as ai_cost_30d,
@@ -394,8 +401,12 @@ from stores s;
 -- 10. Security: read-only for invited members with their second code. Everything else is closed.
 --     All changes go through the edge functions, which check who is asking.
 -- ===================================================================================
-do $$ declare t text; begin
-  -- remove the old wide-open rules (including the no-login testing rule)
+do $$ declare t text; p record; begin
+  -- remove EVERY old rule on the app's tables (the wide-open team rule, the no-login testing rule, and any added by hand)
+  for p in select tablename, policyname from pg_policies where schemaname = 'public' and policyname not in ('member_read', 'own_profile')
+    and tablename in ('stores','store_secrets','store_credentials','store_members','invites','app_config','mail_connections','playbook_templates','playbook','playbook_examples','customers','tickets','messages','attachments','jobs','outbox','actions','action_log','ai_usage','draft_reviews','playbook_history','events','profiles') loop
+    execute format('drop policy %I on %I', p.policyname, p.tablename);
+  end loop;
   foreach t in array array['stores','playbook_templates','playbook','playbook_examples','customers','tickets','messages','actions','events','profiles'] loop
     execute format('drop policy if exists team_all on %I', t);
     execute format('drop policy if exists dev_anon on %I', t);

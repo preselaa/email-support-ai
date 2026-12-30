@@ -7,9 +7,10 @@
 import type { Deps, Any, Charge } from './types.ts';
 import { loadCreds } from './creds.ts';
 import { reignFor, shopifyFor } from './facts.ts';
-import { ReignError } from './reign.ts';
+import { Reign, ReignError } from './reign.ts';
 import { event, bad, errText, HttpError, usd } from './util.ts';
 
+const STALE_MIN = 5;             // an action "running" for longer than this: its server stopped half-way
 const RETRY_WINDOW_H = 23;       // Reign remembers an Idempotency-Key for 24 hours. After that a "retry" would be a brand new request.
 
 async function log(d: Deps, a: { id: string; store_id: string; ticket_id: string | null }, ev: string, detail: Any, actor: string | null) {
@@ -26,11 +27,17 @@ async function ctx(d: Deps, ticketId: string) {
   const creds = await loadCreds(d, t.store_id);
   return { t, creds, email: (t.reply_to_email || t.customer_email) as string, who: (t.customer_name || t.customer_email) as string };
 }
+/** An action whose server stopped half-way is "not sure", not "running" for ever. */
+export async function settleStale(d: Deps) {
+  const rows = await d.db.q<Any>(`update actions set status = 'unknown', updated_at = now(), note = 'The app stopped while this was running. It is NOT known whether it went through. Press Check.' where status = 'running' and updated_at < now() - ($1 || ' minutes')::interval returning *`, [String(STALE_MIN)]);
+  for (const a of rows) { await log(d, a, 'unknown', { why: 'the app stopped half-way' }, null); await event(d, a.store_id, a.ticket_id, 'error', 'Not sure if an action went through', 'Open Needs You and press Check.'); }
+}
 const publicAction = (a: Any) => a && ({ id: a.id, type: a.type, status: a.status, target_key: a.target_key, amount_cents: a.amount_cents, currency: a.currency, note: a.note, provider_ref: a.provider_ref, created_at: a.created_at, confirmed_at: a.confirmed_at, ticket_id: a.ticket_id,
   can_retry: ['unknown', 'failed'].includes(a.status) && Date.now() - new Date(a.created_at).getTime() < RETRY_WINDOW_H * 3600_000 && !!a.detail?.reign_order_id || (['unknown', 'failed'].includes(a.status) && !!a.detail?.subscription_id && Date.now() - new Date(a.created_at).getTime() < RETRY_WINDOW_H * 3600_000) });
 
 /** Everything the Actions box shows: fresh charges and memberships from Reign, with the exact amount that can still be refunded. */
 export async function actionPreview(d: Deps, ticketId: string) {
+  await settleStale(d);
   const { t, creds, email } = await ctx(d, ticketId);
   const reign = reignFor(d, creds);
   let membership = null, reignError: string | null = null;
@@ -43,12 +50,13 @@ export async function actionPreview(d: Deps, ticketId: string) {
   };
 }
 
-async function start(d: Deps, t: Any, type: string, targetKey: string, fields: { amount?: number; currency?: string; detail?: Any; status?: string; note?: string }, userId: string | null, again = false): Promise<{ action: Any; fresh: boolean }> {
+async function start(d: Deps, t: Any, type: string, targetKey: string, fields: { amount?: number; currency?: string; detail?: Any; status?: string; note?: string }, userId: string | null, again: boolean | string = false): Promise<{ action: Any; fresh: boolean }> {
   const [live] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('todo','running','unknown') limit 1`, [t.store_id, targetKey]);
   if (live) return { action: live, fresh: false };
-  if (!again) {
-    const [done] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('done','done_manual') order by created_at desc limit 1`, [t.store_id, targetKey]);
-    if (done) return { action: done, fresh: false };
+  if (again !== true) {
+    // again = the id of the finished action the owner was looking at when they asked for one more. If another one finished since, this is the same click twice.
+    const [done] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('done','done_manual') order by created_at desc, id desc limit 1`, [t.store_id, targetKey]);
+    if (done && done.id !== again) return { action: done, fresh: false };
   }
   const [a] = await d.db.q<Any>(`insert into actions (store_id, ticket_id, customer_id, type, status, target_key, amount_cents, currency, detail, note, done_by)
     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10, $11) on conflict (store_id, target_key) where target_key is not null and status in ('todo','running','unknown') do nothing returning *`,
@@ -80,6 +88,12 @@ async function finishRefund(d: Deps, a: Any, creds: Any, userId: string | null, 
     return { ok: false, status: 'unknown', message: u.note, action: publicAction(u) };
   }
   const moved = (after.refunded?.amount ?? 0) - (a.detail.refunded_before ?? 0) >= a.amount_cents;
+  // "pending" = Reign took the refund, but the money has not settled and can still fail. No clear answer = not sure. Neither is "done".
+  if (!moved && !['refunded', 'voided'].includes(res.outcome ?? '')) {
+    const u = await setStatus(d, a.id, 'unknown', { ref: res.id, detail: { outcome: res.outcome }, note: res.outcome === 'pending' ? `Reign accepted this ${usd(a.amount_cents)} refund, but the money has not settled yet (this can take up to 14 days). Do not refund again. Press Check later to see if it landed.` : 'Reign answered, but did not say what happened. Press Check.' });
+    await log(d, u, 'unknown', { why: res.outcome === 'pending' ? 'pending' : 'no outcome in the answer', refund_id: res.id }, userId);
+    return { ok: false, status: 'unknown', message: u.note, action: publicAction(u) };
+  }
   const shopifyNote = res.warnings.includes('shopify_not_updated') ? ' Reign did not update Shopify: mark the order refunded in Shopify yourself if you want them to match. Do NOT refund again.' : '';
   const note = `${usd(a.amount_cents)} refunded through Reign (${res.outcome}${res.id ? ', ' + res.id : ''}).${moved ? '' : " Reign's order total has not moved yet, which is normal when the bank settles late."}${shopifyNote}`;
   const done = await setStatus(d, a.id, 'done', { ref: res.id, note, detail: { outcome: res.outcome, refunded_after: after.refunded?.amount ?? 0, warnings: res.warnings } });
@@ -97,7 +111,7 @@ async function failOrUnsure(d: Deps, a: Any, e: unknown, userId: string | null, 
   return { ok: false, status: u.status, message: u.note, action: publicAction(u) };
 }
 
-export async function runRefund(d: Deps, i: { ticketId: string; reignOrderId: string; amountCents: number; userId: string | null; again?: boolean }) {
+export async function runRefund(d: Deps, i: { ticketId: string; reignOrderId: string; amountCents: number; userId: string | null; againAfter?: string | null }) {
   const { t, creds, email, who } = await ctx(d, i.ticketId);
   const reign = reignFor(d, creds);
   if (!reign.ready) throw bad('Reign is not connected, so the app cannot give money back. Refund inside Reign, then add it as a to-do and tick it off.');
@@ -105,14 +119,14 @@ export async function runRefund(d: Deps, i: { ticketId: string; reignOrderId: st
   const charge = facts?.charges.find((c) => c.orderId === i.reignOrderId);
   if (!charge) throw bad('That charge does not belong to this customer in Reign. Nothing was refunded.');
   // a second click finds the first refund instead of complaining about the amount
-  const [prior] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and (status in ('todo','running','unknown') or ($3 = false and status in ('done','done_manual'))) order by created_at desc limit 1`, [t.store_id, `refund:${charge.orderId}`, !!i.again]);
-  if (prior) return already(prior);
+  const [prior] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('todo','running','unknown','done','done_manual') order by (status in ('todo','running','unknown')) desc, created_at desc, id desc limit 1`, [t.store_id, `refund:${charge.orderId}`]);
+  if (prior && !(i.againAfter && prior.id === i.againAfter && ['done', 'done_manual'].includes(prior.status))) return { ...already(prior), refundable: charge.refundable };
   const amount = Math.round(Number(i.amountCents));
   if (!Number.isInteger(amount) || amount < 1) throw bad('Enter an amount above $0.');
   // never more than what was paid, minus past refunds
   if (amount > charge.refundable) throw bad(`The most that can still be refunded on this charge is ${usd(charge.refundable)} (paid ${usd(charge.total?.amount ?? 0)}, already refunded ${usd(charge.refunded?.amount ?? 0)}).`);
   if (charge.chargedBack) throw bad('This charge was already disputed with the bank. Do not refund it as well.');
-  const { action, fresh } = await start(d, t, 'refund', `refund:${charge.orderId}`, { amount, currency: charge.total?.currency ?? 'USD', detail: { reign_order_id: charge.orderId, refunded_before: charge.refunded?.amount ?? 0, sandbox: reign.sandbox } }, i.userId, !!i.again);
+  const { action, fresh } = await start(d, t, 'refund', `refund:${charge.orderId}`, { amount, currency: charge.total?.currency ?? 'USD', detail: { reign_order_id: charge.orderId, refunded_before: charge.refunded?.amount ?? 0, sandbox: reign.sandbox } }, i.userId, i.againAfter ?? false);
   if (!fresh) return already(action);
   return finishRefund(d, action, creds, i.userId, who);
 }
@@ -146,6 +160,7 @@ export async function runCancel(d: Deps, i: { ticketId: string; subscriptionId: 
   const facts = await reign.facts(email);
   const m = facts?.memberships.find((x) => x.id === i.subscriptionId);
   if (!facts || !m) throw bad('That membership does not belong to this customer in Reign. Nothing was cancelled.');
+  if (m.status !== 'canceled' && !Reign.live(m.status)) throw bad(`Reign shows this membership as "${String(m.status).replace(/_/g, ' ')}": it is not active, so there is nothing to cancel.`);
   const { action, fresh } = await start(d, t, 'cancel_vip', `cancel:${m.id}`, { detail: { reign_customer_id: facts.customerId, subscription_id: m.id, status_before: m.status, sandbox: reign.sandbox } }, i.userId);
   if (!fresh) return already(action);
   if (m.status === 'canceled') {      // already cancelled in Reign: record the proof, send nothing
@@ -182,7 +197,7 @@ export async function checkAction(d: Deps, actionId: string, userId: string | nu
     }
     return { ok: false, status: 'unknown', message: `Reign still shows this membership as "${st ?? 'unknown'}". You can press "Try again (safe)".`, action: publicAction(a) };
   }
-  return { ok: false, status: a.status, message: 'Nothing to check for this kind of action.', action: publicAction(a) };
+  return { ok: false, status: a.status, message: 'The app cannot check this one. Look at the order in Shopify, then tick it off or dismiss it.', action: publicAction(a) };
 }
 
 /** Try again with the SAME one-time key. Only inside the window where Reign still remembers the key. */
@@ -191,6 +206,9 @@ export async function retryAction(d: Deps, actionId: string, userId: string | nu
   if (!a) throw new HttpError(404, 'Action not found');
   if (!['unknown', 'failed'].includes(a.status)) return already(a);
   if (d.now().getTime() - new Date(a.created_at).getTime() > RETRY_WINDOW_H * 3600_000) throw bad('This is more than 23 hours old, so trying again is no longer protected against running twice. Check it inside Reign, then tick it off or dismiss it.');
+  // another try for the same charge is open, or went through since: this one must not run on top of it
+  const [other] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and id <> $3 and (status in ('todo','running','unknown') or (status in ('done','done_manual') and created_at >= $4)) order by created_at desc limit 1`, [a.store_id, a.target_key, a.id, new Date(a.created_at).toISOString()]);
+  if (other) return already(other);
   const checked = a.status === 'unknown' ? await checkAction(d, actionId, userId) : null;
   if (checked?.ok) return checked;
   const [t] = await d.db.q<Any>('select t.*, c.email as customer_email, c.name as customer_name from tickets t join customers c on c.id = t.customer_id where t.id = $1', [a.ticket_id]);
@@ -205,7 +223,7 @@ export async function retryAction(d: Deps, actionId: string, userId: string | nu
 // ---------------- To-dos: manual jobs stay open until ticked off ----------------
 const TODO_TEXT: Record<string, string> = {
   replacement: 'Create the free replacement order in Shopify', update_address: 'Change the shipping address on the order in Shopify',
-  refund: 'Refund this customer inside Reign', cancel_vip: 'Cancel this membership inside Reign', other: 'Manual step',
+  refund: 'Refund this customer inside Reign', cancel_vip: 'Cancel this membership inside Reign', cancel_order: 'Cancel this order in Shopify, before it ships', other: 'Manual step',
 };
 export async function addTodo(d: Deps, i: { ticketId: string; type: string; note?: string; userId: string | null }) {
   const { t, who } = await ctx(d, i.ticketId);
@@ -228,6 +246,11 @@ export async function dismissAction(d: Deps, actionId: string, userId: string | 
   const [a] = await d.db.q<Any>('select * from actions where id = $1', [actionId]);
   if (!a) throw new HttpError(404, 'Action not found');
   if (!['todo', 'failed', 'unknown'].includes(a.status)) throw bad('Only open to-dos and failed or unsure actions can be dismissed.');
+  if (a.status === 'unknown' && ['refund', 'cancel_vip'].includes(a.type) && !a.detail?.manual) {
+    // it may still land. Look first, and never call it "did not happen" while Reign may still be working on it
+    if (reignFor(d, await loadCreds(d, a.store_id)).ready) { const c = await checkAction(d, actionId, userId); if (c.ok) return c; }
+    if (d.now().getTime() - new Date(a.created_at).getTime() < 24 * 3600_000) throw bad('It is too early to dismiss this: it may still go through. Press Check, or "Try again (safe)". After 24 hours you can dismiss it, once you have looked inside Reign.');
+  }
   const x = await setStatus(d, a.id, 'failed', { note: `Dismissed. ${a.note ?? ''}`.trim() });
   await log(d, x, 'dismissed', { from: a.status }, userId);
   return { ok: true, status: 'failed', action: publicAction(x) };
@@ -249,6 +272,8 @@ export async function changeAddress(d: Deps, i: { ticketId: string; address: { a
   if (!isNew) return already(action);
   try {
     const saved = await shopify.updateAddress(order.id, { address1: adr.address1.trim(), address2: adr.address2?.trim() || undefined, city: adr.city.trim(), provinceCode: adr.provinceCode.trim().toUpperCase(), zip: adr.zip.trim(), countryCode: adr.countryCode });
+    const tight = (x: unknown) => String(x ?? '').replace(/\W/g, '').toLowerCase();
+    if (!saved || !tight(saved.zip).startsWith(tight(adr.zip).slice(0, 5))) throw new Error('it did not show the new address when it was read back. Look at the order in Shopify');
     const done = await setStatus(d, action.id, 'done', { note: `Shipping address on ${order.name} changed in Shopify.`, detail: { read_back: saved } });
     await log(d, done, 'confirmed', { order: order.name }, i.userId);
     await event(d, t.store_id, t.id, 'action', `Address changed on ${order.name}`, who);

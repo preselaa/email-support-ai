@@ -16,7 +16,9 @@ export function htmlToText(html: string): string {
   s = s.replace(/<!--[\s\S]*?-->/g, '');
   s = s.replace(/<(script|style|head|title|svg|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, '');
   // quoted history that mail apps wrap in a block
-  s = s.replace(/<blockquote\b[\s\S]*$/i, '');
+  // (an answer typed BELOW the quoted email is kept: only the block itself is dropped)
+  const open = s.search(/<blockquote\b/i);
+  if (open >= 0) { const shut = s.toLowerCase().lastIndexOf('</blockquote'); s = s.slice(0, open) + '<br>' + (shut > open ? s.slice(shut).replace(/^<\/blockquote\s*>/i, '') : ''); }
   s = s.replace(/<div[^>]+class\s*=\s*["']?(gmail_quote|yahoo_quoted|moz-cite-prefix)[\s\S]*$/i, '');
   s = s.replace(/<a\b[^>]*href\s*=\s*["']?([^"'\s>]+)[^>]*>([\s\S]*?)<\/a\s*>/gi, (_m, href: string, label: string) => {
     const t = label.replace(/<[^>]+>/g, '').trim();
@@ -50,7 +52,11 @@ export function stripQuoted(input: string): string {
   let t = input.replace(/\r\n?/g, '\n');
   let cut = -1;
   for (const re of QUOTE_STARTS) { const m = re.exec(t); if (m && m.index > 0 && (cut < 0 || m.index < cut)) cut = m.index; }
-  if (cut > 0) t = t.slice(0, cut);
+  if (cut > 0) {
+    // people who answer at the bottom: keep what they typed after the last quoted ("> ") line
+    const rest = t.slice(cut).split('\n'); let last = -1; rest.forEach((l, i) => { if (/^\s*>/.test(l)) last = i; });
+    t = t.slice(0, cut) + (last >= 0 ? '\n' + rest.slice(last + 1).join('\n') : '');
+  }
   t = t.split('\n').filter((l) => !/^\s*>/.test(l)).join('\n');
   const out = tidy(t);
   return out || tidy(input.split('\n').filter((l) => !/^\s*>/.test(l)).join('\n'));   // never return nothing if there was something
@@ -72,8 +78,9 @@ export function cleanLine(s: string | null | undefined, max = 200): string {
 }
 
 export function normEmail(s: string | null | undefined): string {
-  const m = String(s ?? '').trim().toLowerCase().match(/[a-z0-9._%+\-']+@[a-z0-9.\-]+\.[a-z]{2,}/);
-  return m ? m[0] : '';
+  // Every character that is allowed in an address is accepted. Otherwise "smith&jones@x.com" would be cut down to "jones@x.com": somebody else.
+  const m = String(s ?? '').trim().toLowerCase().match(/[^\s@<>"(),:;\\[\]\u0000-\u001f]+@[\p{L}\p{N}.\-]+\.[\p{L}]{2,}/u);
+  return m ? m[0].replace(/^'+/, '') : '';
 }
 
 /** For HTML output made on the server (the OAuth "you can close this tab" page). The dashboard has its own copy. */
@@ -82,3 +89,21 @@ export function escHtml(s: unknown): string {
 }
 
 export const firstName = (name: string, email: string) => (cleanLine(name).split(' ')[0] || email.split('@')[0] || 'there');
+
+/** Characters a database cannot store (they do turn up in broken emails). One of these used to block a whole inbox. */
+export function storable(s: string): string {
+  // deno-lint-ignore no-control-regex
+  return s.replace(/\u0000/g, '').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+/** Takes private details out of a reply or email before it is kept as a style example for other customers. */
+export function scrub(text: string, known: { names?: (string | null | undefined)[]; address?: string | null } = {}): string {
+  let s = text;
+  if (known.address) for (const part of [known.address, ...known.address.split(', ')]) if (part.trim().length > 4) s = s.split(part).join('{address}');
+  s = s.replace(/https?:\/\/\S+/gi, '{link}').replace(/[^\s@<>"(),:;]+@[^\s@<>"(),:;]+\.[a-z]{2,}/gi, '{email}')
+    .replace(/(?:[$€£]|usd\s?)\s?\d[\d,]*(?:\.\d{1,2})?/gi, '{amount}')
+    .replace(/\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][a-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|ct|court|pl|place|hwy|highway)\b[^\n.]{0,60}/gi, '{address}')
+    .replace(/#?\b[A-Z]{0,3}\d{3,}[\d\-\s]*\b/g, '{number}');
+  for (const n of known.names ?? []) for (const part of String(n ?? '').split(/\s+/)) if (part.length > 1) s = s.replace(new RegExp(`(?<![\\p{L}])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'giu'), '{first_name}');
+  return s;
+}

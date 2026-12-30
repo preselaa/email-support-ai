@@ -40,7 +40,7 @@ before(async () => {
 });
 after(() => db.close());
 
-const ticketFor = async (s: (typeof SAMPLES)[number]) => (await db.q<any>(`select t.*, c.email as customer_email from tickets t join customers c on c.id = t.customer_id join messages m on m.ticket_id = t.id where m.provider_message_id = $1`, [s.e.providerId]))[0];
+const ticketFor = async (s: (typeof SAMPLES)[number]) => (await db.q<any>(`select t.*, c.email as customer_email from tickets t join customers c on c.id = t.customer_id join messages m on m.ticket_id = t.id where m.provider_message_id like $1`, ['%:' + s.e.providerId]))[0];
 
 test('all 100 sample emails were saved and handled', async () => {
   assert.equal(SAMPLES.length, 100);

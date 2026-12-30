@@ -7,9 +7,23 @@ import { checkDraft, blocked } from './guard.ts';
 import { provenClaims, allowedHosts } from './draft.ts';
 import { newMessageId, replySubject } from './mail/mime.ts';
 import { event, bad, errText, HttpError } from './util.ts';
-import { firstName } from './text.ts';
+import { firstName, scrub } from './text.ts';
+import { NO_ADDRESS } from './ingest.ts';
 
-export type SendInput = { ticketId: string; text?: string | null; sentBy: 'ai' | 'human'; userId: string | null; teach?: boolean; markOnly?: boolean };
+export type SendInput = { ticketId: string; text?: string | null; sentBy: 'ai' | 'human'; userId: string | null; teach?: boolean; markOnly?: boolean; forMessage?: string | null };      // forMessage = the customer email the person was looking at
+
+/** The plain-code check on the exact text of a reply. Used before sending, and before a pasted-email reply is copied. */
+export async function checkReply(d: Deps, t: Any, text: string) {
+  const [s] = await d.db.q<Any>('select * from stores where id = $1', [t.store_id]);
+  const msgs = await d.db.q<Any>('select body from messages where ticket_id = $1 order by created_at, id', [t.id]);
+  const proven = await provenClaims(d, t, text);
+  const [pb] = t.category ? await d.db.q<Any>('select rule, example from playbook where store_id = $1 and id = $2', [s.id, t.category]) : [];
+  const flags = checkDraft({ draft: text, facts: t.facts ?? { customerEmail: t.customer_email, order: null, orderVerified: !!t.order_verified, orderMismatch: false, membership: null, pastActions: [] },
+    thread: msgs.map((m) => m.body).join('\n') + '\n' + (t.subject ?? ''), rule: `${pb?.rule ?? ''}\n${pb?.example ?? ''}`, proven: proven.claims, refundCents: proven.refundCents, allowedHosts: allowedHosts(s) });
+  return { flags, stop: flags.filter((f) => f.level === 'block' && (f.code.startsWith('claim_') || f.code === 'placeholder' || f.code === 'empty')) };
+}
+
+export const NEWER = 'A newer email from this customer came in after this draft was written. Nothing was sent. Reload to see it.';
 
 export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; already?: boolean; unchanged: boolean }> {
   const [t] = await d.db.q<Any>('select t.*, c.email as customer_email, c.name as customer_name from tickets t join customers c on c.id = t.customer_id where t.id = $1', [i.ticketId]);
@@ -22,13 +36,12 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
   const inbound = msgs.filter((m) => m.direction === 'in');
   const last = inbound[inbound.length - 1];
   if (!last) throw bad('There is no customer email to reply to.');
+  // the reply must answer the email the person (or the AI) was looking at, not one that slipped in since
+  const answers = i.forMessage ?? (i.text == null ? t.draft_for_message : null);
+  if (answers && answers !== last.id) throw new HttpError(409, NEWER, { newer: true });
 
   // ----- the safety check runs on the EXACT text that would be sent, whoever wrote it -----
-  const proven = await provenClaims(d, s.id, t.customer_id);
-  const [pb] = t.category ? await d.db.q<Any>('select rule, example from playbook where store_id = $1 and id = $2', [s.id, t.category]) : [];
-  const flags = checkDraft({ draft: text, facts: t.facts ?? { customerEmail: t.customer_email, order: null, orderVerified: !!t.order_verified, orderMismatch: false, membership: null, pastActions: [] },
-    thread: msgs.map((m) => m.body).join('\n') + '\n' + (t.subject ?? ''), rule: `${pb?.rule ?? ''}\n${pb?.example ?? ''}`, proven: proven.claims, allowedHosts: allowedHosts(s) });
-  const stop = flags.filter((f) => f.level === 'block' && (f.code.startsWith('claim_') || f.code === 'placeholder' || f.code === 'empty' || (i.sentBy === 'ai')));
+  const { flags, stop } = await checkReply(d, t, text);
   if (stop.length) throw new HttpError(409, stop[0].text, { flags: stop, blocked: true });
   if (i.sentBy === 'ai' && flags.length) throw new HttpError(409, 'Auto-send stopped: the draft has warnings.', { flags });
 
@@ -37,6 +50,7 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
   if (i.markOnly && !paste) throw bad('Only Paste-mode threads can be marked as sent by hand.');
 
   const to = t.reply_to_email || t.customer_email;
+  if (!to || String(to).startsWith(NO_ADDRESS)) throw bad('There is no email address to answer: it could not be read. Open this email in the inbox itself and reply there.');
   const sendKey = `reply:${t.id}:${last.id}`;
   let conn: Any = null, fromEmail = s.support_email;
   if (!paste) {
@@ -52,7 +66,10 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     values ($1, $2, $3, $4, $5, $6, $7, 'sending', $8, $9) on conflict (send_key) do nothing returning *`, [s.id, t.id, sendKey, to, subject, text, messageId, i.sentBy, i.userId]);
   if (!ob) {
     const [old] = await d.db.q<Any>('select * from outbox where send_key = $1', [sendKey]);
-    if (old.status === 'sent') return { ok: true, already: true, unchanged: old.body === t.draft_original };
+    if (old.status === 'sent') {
+      if (old.body.trim() !== text) throw new HttpError(409, 'You already answered this email, so this new text was NOT sent. Wait for the customer to write back, or write to them from your own inbox.', { already: true });
+      return { ok: true, already: true, unchanged: old.body === t.draft_original };
+    }
     if (old.status === 'unknown') throw new HttpError(409, 'An earlier try to send this reply may or may not have gone out. Check the Sent folder of the inbox, then pick "It was sent" or "Send again" under Needs You.', { outbox_id: old.id, unsure: true });
     if (old.status === 'sending') throw new HttpError(409, 'This reply is being sent right now. Give it a moment.', { in_flight: true });
     // failed before: take it over, exactly once
@@ -60,26 +77,28 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     if (!ob) throw new HttpError(409, 'This reply is being sent right now. Give it a moment.', { in_flight: true });
   }
 
-  let providerMessageId: string | null = null;
+  let providerMessageId: string | null = null, plug: Any = null;
+  const keepSignIn = async () => { const fresh = plug?.newSecret?.(); if (fresh) await d.db.q(`update mail_connections set secret_enc = $2 where id = $1 and status <> 'disconnected'`, [conn.id, await seal(d.env('KEYS_ENCRYPTION_KEY') ?? '', fresh)]); };
   if (!paste) {
     try {
       const secret = await open(d.env('KEYS_ENCRYPTION_KEY') ?? '', conn.secret_enc);
-      const plug = await d.mail(conn, secret);
+      plug = await d.mail(conn, secret);
       const refs = msgs.map((m) => m.message_id_header).filter(Boolean).slice(-15);
       const r = await plug.send({ from: { email: fromEmail, name: `${s.name} Support` }, to: { email: to, name: t.customer_name ?? undefined }, subject, text, messageId,
         inReplyTo: last.message_id_header ?? null, references: refs, providerThreadId: conn.provider === 'google' && conn.id === t.connection_id ? t.provider_thread_id : null });
       providerMessageId = r.providerMessageId;
-      const fresh = plug.newSecret?.();
-      if (fresh) await d.db.q('update mail_connections set secret_enc = $2 where id = $1', [conn.id, await seal(d.env('KEYS_ENCRYPTION_KEY') ?? '', fresh)]);
     } catch (e) {
       const msg = errText(e);
-      // a timeout in the middle of sending means it may have gone out: never retry that by itself
-      const unsure = /timeout|timed out|ECONNRESET|socket|EPIPE|aborted/i.test(msg) && !/login|password|auth|not accept|could not be found/i.test(msg);
+      // Only a clear "no" counts as not sent. Anything else (a dropped line, a server error half-way) may have gone out: never retry that by itself.
+      const unsure = !(e as Any)?.notSent && !/\bSMTP [45]\d\d\b|\bGmail 4\d\d\b|would not send \(4\d\d\)|did not accept the login|could not be unlocked|KEYS_ENCRYPTION_KEY|is not set up yet/i.test(msg);
       await d.db.q('update outbox set status = $2, error = $3 where id = $1', [ob.id, unsure ? 'unknown' : 'failed', msg]);
       await event(d, s.id, t.id, 'error', unsure ? 'Not sure if a reply went out' : 'A reply could not be sent', msg);
+      await keepSignIn().catch(() => {});
       throw new HttpError(502, unsure ? `The connection dropped while sending, so it is not known whether the reply went out. Check the Sent folder. (${msg})` : `The reply was not sent: ${msg}`, { unsure });
     }
   }
+
+  await keepSignIn().catch(() => {});       // a hiccup here must not hide that the reply went out
 
   // ----- save the proof -----
   const unchanged = !!t.draft_original && text === String(t.draft_original).trim();
@@ -89,13 +108,19 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     await db.q(`update outbox set status = 'sent', sent_at = now(), provider_message_id = $2 where id = $1`, [ob.id, providerMessageId]);
     await db.q(`insert into messages (store_id, ticket_id, direction, sent_by, from_email, subject, body, provider_message_id, message_id_header, in_reply_to, unchanged)
       values ($1, $2, 'out', $3, $4, $5, $6, $7, $8, $9, $10)`, [s.id, t.id, i.sentBy, fromEmail, subject, text, providerMessageId && providerMessageId !== messageId ? providerMessageId : `out:${ob.id}`, messageId, last.message_id_header ?? null, unchanged]);
-    await db.q(`update tickets set status = 'resolved', resolution = $2, resolved_at = now(), ai_draft = $3, urgent = false,
-      first_response_sec = coalesce(first_response_sec, greatest(0, extract(epoch from (now() - created_at))::int)) where id = $1`, [t.id, resolution, text]);
+    // an email that came in while this one was going out keeps the thread open
+    const [newest] = await db.q<Any>(`select id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [t.id]);
+    await db.q(`update tickets set first_response_sec = coalesce(first_response_sec, greatest(0, extract(epoch from (now() - created_at))::int)) where id = $1`, [t.id]);
+    if (newest.id === last.id) await db.q(`update tickets set status = 'resolved', resolution = $2, resolved_at = now(), ai_draft = $3, urgent = false where id = $1`, [t.id, resolution, text]);
     if (i.sentBy === 'human' && hadDraft && t.category) {
       await db.q('insert into draft_reviews (store_id, ticket_id, category, outcome) values ($1, $2, $3, $4)', [s.id, t.id, t.category, unchanged ? 'unchanged' : 'edited']);
       // step 9: an edited reply becomes an example for next time
       if ((!unchanged || i.teach) && (await db.q('select 1 from playbook where store_id = $1 and id = $2', [s.id, t.category])).length)
-        await db.q('insert into playbook_examples (store_id, category, customer_id, customer_text, reply_text) values ($1, $2, $3, $4, $5)', [s.id, t.category, t.customer_id, String(last.body).slice(0, 2000), text.slice(0, 4000)]);
+      {
+        // the style is kept, the private details are not: this is shown to the AI while it answers OTHER customers
+        const known = { names: [t.customer_name, String(t.customer_email).split('@')[0]], address: t.facts?.order?.address };
+        await db.q('insert into playbook_examples (store_id, category, customer_id, customer_text, reply_text) values ($1, $2, $3, $4, $5)', [s.id, t.category, t.customer_id, scrub(String(last.body), known).slice(0, 2000), scrub(text, known).slice(0, 4000)]);
+      }
     }
     const who = firstName(t.customer_name ?? '', t.customer_email);
     await db.q(`insert into events (store_id, ticket_id, type, title, sub) values ($1, $2, 'sent', $3, $4)`, [s.id, t.id, paste ? `Marked as sent to ${who}` : `Email sent to ${who}`, i.sentBy === 'ai' ? 'Sent by the AI on its own' : unchanged ? 'AI draft, approved by you' : 'Written or edited by you']);
@@ -104,7 +129,9 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
 }
 
 /** Skip: no reply goes out. Counted as skipped, never as "resolved by AI" (bug 18). */
-export async function skipTicket(d: Deps, ticketId: string) {
+export async function skipTicket(d: Deps, ticketId: string, forMessage?: string | null) {
+  const [last] = await d.db.q<Any>(`select id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [ticketId]);
+  if (forMessage && last && last.id !== forMessage) throw new HttpError(409, 'A newer email from this customer came in. Nothing was skipped. Reload to see it.', { newer: true });
   const [t] = await d.db.q<Any>(`update tickets set status = 'resolved', resolution = 'skipped', resolved_at = now(), urgent = false where id = $1 and status <> 'skipped' returning *`, [ticketId]);
   if (!t) throw new HttpError(404, 'Thread not found');
   if (t.draft_original && t.category) await d.db.q(`insert into draft_reviews (store_id, ticket_id, category, outcome) values ($1, $2, $3, 'skipped')`, [t.store_id, t.id, t.category]);
@@ -113,15 +140,18 @@ export async function skipTicket(d: Deps, ticketId: string) {
 }
 
 /** "Approve all": REALLY sends every clean draft, one by one, and reports each one that failed (bug 4). */
-export async function approveAll(d: Deps, storeId: string, userId: string | null, limit = 50) {
+export async function approveAll(d: Deps, storeId: string, userId: string | null, limit = 50, budgetMs = 60_000) {
+  const until = Date.now() + budgetMs;
   const list = await d.db.q<Any>(`select t.id, t.subject, t.draft_flags, c.name, c.email from tickets t join customers c on c.id = t.customer_id
-    where t.store_id = $1 and t.status = 'pending' and t.ai_draft is not null and t.source = 'mail' order by t.created_at limit $2`, [storeId, limit]);
+    where t.store_id = $1 and t.status = 'pending' and t.ai_draft is not null and t.source = 'mail' order by jsonb_array_length(t.draft_flags) > 0, t.created_at`, [storeId]);
   const sent: string[] = [], failed: { id: string; who: string; why: string }[] = [], held: { id: string; who: string; why: string }[] = [];
+  let left = 0;
   for (const t of list) {
     const who = t.name || t.email;
     if ((t.draft_flags ?? []).length) { held.push({ id: t.id, who, why: t.draft_flags[0].text }); continue; }
+    if (sent.length + failed.length >= limit || Date.now() > until) { left++; continue; }       // a full page at a time, so the browser never gives up waiting. The rest is reported
     try { await sendReply(d, { ticketId: t.id, sentBy: 'human', userId }); sent.push(t.id); }
     catch (e) { failed.push({ id: t.id, who, why: errText(e) }); }
   }
-  return { sent: sent.length, failed, held, total: list.length };
+  return { sent: sent.length, failed, held, left, total: list.length };
 }

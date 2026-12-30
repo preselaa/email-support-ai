@@ -1,30 +1,41 @@
 // Every button in the dashboard ends up here. Each action first checks WHO is asking (auth.ts), then does one thing.
 // Keys are write-only: nothing here ever sends a key, password or token back to the browser.
 import type { Deps, Any } from './types.ts';
-import { identify, requireMember, requireLogin, storeOfTicket, whoami, type Who, type Headers } from './auth.ts';
+import { identify, requireMember, storeOfTicket, whoami, type Who, type Headers } from './auth.ts';
 import { HttpError, bad, errText, event, alertOwner } from './util.ts';
 import { loadCreds, saveCredential, clearCredential, connectionStatus } from './creds.ts';
 import { open, seal, signState } from './crypto.ts';
 import { Shopify } from './shopify.ts';
 import { Reign } from './reign.ts';
 import { pingAI } from './ai.ts';
-import { imapConfigFor, ImapSmtp, PRESETS } from './mail/imap.ts';
+import { imapConfigFor, safeCustom, PRESETS } from './mail/imap.ts';
 import { googleAuthUrl } from './mail/google.ts';
 import { microsoftAuthUrl } from './mail/microsoft.ts';
 import { oauthApp } from './mail/index.ts';
-import { tick } from './jobs.ts';
-import { sendReply, skipTicket, approveAll } from './send.ts';
+import { tick, draftNow, retryStuck } from './jobs.ts';
+import { sendReply, skipTicket, approveAll, checkReply } from './send.ts';
 import { draftFor, neverAuto, autoReady, AUTO_MIN_REVIEWED, AUTO_MIN_UNCHANGED } from './draft.ts';
 import { actionPreview, runRefund, runCancel, checkAction, retryAction, addTodo, tickOff, dismissAction, changeAddress } from './actions.ts';
 import { pasteEmail } from './paste.ts';
 import { shopifyFor, reignFor } from './facts.ts';
 import { normEmail, cleanLine } from './text.ts';
+import { blocked } from './guard.ts';
 
 export type Req = { headers: Headers; body: Any };
 export type Res = { status: number; body: Any };
 const ok = (body: Any = {}): Res => ({ status: 200, body: { ok: true, ...body } });
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'store';
 const master = (d: Deps) => d.env('KEYS_ENCRYPTION_KEY') ?? '';
+const zone = (z: unknown) => { try { return new Intl.DateTimeFormat('en-US', { timeZone: String(z) }).resolvedOptions().timeZone; } catch { throw bad('That time zone does not exist.'); } };
+const shopDomain = (v: unknown) => {
+  const dom = String(v ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(dom)) throw bad("Use the store's .myshopify.com address (Shopify admin → Settings → Domains shows it), not the public website address.");
+  return dom;
+};
+/** One inbox in two stores would mean two answers to every email, and one store reading the other's mail. */
+async function onlyHere(d: Deps, storeId: string, email: string) {
+  if ((await d.db.q(`select 1 from mail_connections where email = $1 and store_id <> $2 and status <> 'disconnected' limit 1`, [email, storeId])).length) throw bad('This inbox is already connected to another store in this app. Disconnect it there first.');
+}
 
 async function guarded(fn: () => Promise<Res>): Promise<Res> {
   try { return await fn(); }
@@ -59,38 +70,42 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
     const forAction = async () => { const [a] = await d.db.q<Any>('select store_id from actions where id = $1', [p.action_id]); if (!a) throw new HttpError(404, 'Action not found'); return requireMember(d, w, a.store_id, true); };
 
     switch (type) {
-      case 'send_reply': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach })); }
-      case 'mark_sent': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, markOnly: true })); }
-      case 'skip': { await forTicket(); await skipTicket(d, p.ticket_id); return ok(); }
+      case 'send_reply': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, forMessage: p.for_message })); }
+      case 'mark_sent': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, markOnly: true, forMessage: p.for_message })); }
+      case 'skip': { await forTicket(); await skipTicket(d, p.ticket_id, p.for_message); return ok(); }
+      case 'check_reply': { await forTicket(); const [t] = await d.db.q<Any>('select t.*, c.email as customer_email from tickets t join customers c on c.id = t.customer_id where t.id = $1', [p.ticket_id]); const { flags, stop } = await checkReply(d, t, String(p.body ?? '')); return ok({ flags, blocked: stop.length > 0 || blocked(flags) }); }
       case 'approve_all': { const m = await requireMember(d, w, p.store_id); return ok(await approveAll(d, p.store_id, m.userId)); }
       case 'redraft': {
         await forTicket();
         const [msg] = await d.db.q<Any>(`select id, store_id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [p.ticket_id]);
         if (!msg) throw bad('There is no customer email in this thread.');
-        await d.db.q(`insert into jobs (store_id, kind, ticket_id, message_id) values ($1, 'draft', $2, $3)
-          on conflict (kind, message_id) do update set status = 'queued', attempts = 0, run_after = now(), wait_reason = null, last_error = null, locked_until = null, updated_at = now()`, [msg.store_id, p.ticket_id, msg.id]);
-        await d.db.q(`update tickets set status = 'open' where id = $1 and status in ('pending','escalated')`, [p.ticket_id]);
-        return ok(await tick(d, msg.store_id, 25_000));
+        // a skipped email may be drafted after all, when the owner asks for it
+        await d.db.q(`update tickets set status = 'open', skip_reason = null where id = $1 and status in ('pending','escalated','skipped')`, [p.ticket_id]);
+        const r = await draftNow(d, { storeId: msg.store_id, ticketId: p.ticket_id, messageId: msg.id }, { allowAuto: false });
+        return ok(r);
       }
       case 'outbox_resolve': {
         const [o] = await d.db.q<Any>('select * from outbox where id = $1', [p.outbox_id]);
         if (!o) throw new HttpError(404, 'Not found');
         const m = await requireMember(d, w, o.store_id);
         if (o.status !== 'unknown') throw bad('This one is not waiting for an answer any more.');
+        const answered = String(o.send_key).split(':')[2] || null;          // the customer email this reply was for
         if (p.choice === 'resend') {
           await d.db.q(`update outbox set status = 'failed', error = 'You chose to send it again.' where id = $1 and status = 'unknown'`, [o.id]);
-          return ok(await sendReply(d, { ticketId: o.ticket_id, text: o.body, sentBy: 'human', userId: m.userId }));
+          return ok(await sendReply(d, { ticketId: o.ticket_id, text: o.body, sentBy: 'human', userId: m.userId, forMessage: answered }));
         }
         // "It was sent": record it so the thread and the numbers are right
         await d.db.tx(async (db) => {
-          await db.q(`update outbox set status = 'sent', sent_at = now(), error = 'Confirmed by hand.' where id = $1`, [o.id]);
+          if (!(await db.q(`update outbox set status = 'sent', sent_at = now(), error = 'Confirmed by hand.' where id = $1 and status = 'unknown' returning id`, [o.id])).length) return;
           await db.q(`insert into messages (store_id, ticket_id, direction, sent_by, from_email, subject, body, provider_message_id, message_id_header) values ($1, $2, 'out', $3, null, $4, $5, $6, $7)`, [o.store_id, o.ticket_id, o.sent_by, o.subject, o.body, `out:${o.id}`, o.message_id_header]);
-          await db.q(`update tickets set status = 'resolved', resolution = coalesce(resolution, 'you_edited'), resolved_at = now() where id = $1`, [o.ticket_id]);
+          // a newer email from the customer keeps the thread open
+          await db.q(`update tickets set status = 'resolved', resolution = coalesce(resolution, 'you_edited'), resolved_at = now(), urgent = false where id = $1
+            and $2::text = (select id::text from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1)`, [o.ticket_id, answered]);
         });
         return ok();
       }
       case 'action_preview': { await forTicket(); return ok(await actionPreview(d, p.ticket_id)); }
-      case 'refund': { const m = await forTicket(true); return ok(await runRefund(d, { ticketId: p.ticket_id, reignOrderId: String(p.reign_order_id ?? ''), amountCents: Number(p.amount_cents), userId: m.userId, again: !!p.again })); }
+      case 'refund': { const m = await forTicket(true); return ok(await runRefund(d, { ticketId: p.ticket_id, reignOrderId: String(p.reign_order_id ?? ''), amountCents: Number(p.amount_cents), userId: m.userId, againAfter: p.again_after ?? null })); }
       case 'cancel_membership': { const m = await forTicket(true); return ok(await runCancel(d, { ticketId: p.ticket_id, subscriptionId: String(p.subscription_id ?? ''), userId: m.userId })); }
       case 'change_address': { const m = await forTicket(true); return ok(await changeAddress(d, { ticketId: p.ticket_id, address: p.address, userId: m.userId })); }
       case 'todo': { const m = await forTicket(true); return ok(await addTodo(d, { ticketId: p.ticket_id, type: String(p.todo_type ?? ''), note: p.note, userId: m.userId })); }
@@ -107,7 +122,7 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
 // store-admin: stores, keys, inboxes, people, playbook, settings, paste mode
 // =====================================================================================
 const STORE_FIELDS = ['name', 'support_email', 'shopify_domain', 'color', 'timezone', 'signature', 'tone', 'active', 'membership_name'];
-const SETTING_FIELDS: Record<string, 'num' | 'int' | 'text' | 'intnull'> = { rep_hourly_rate: 'num', minutes_per_email: 'num', ai_monthly_limit_usd: 'num', auto_daily_cap: 'int', thread_daily_cap: 'int', retention_days: 'intnull', signature: 'text', tone: 'text', membership_name: 'text', alert_topic: 'text' };
+const SETTING_FIELDS: Record<string, 'num' | 'int' | 'text' | 'intnull'> = { rep_hourly_rate: 'num', minutes_per_email: 'num', ai_monthly_limit_usd: 'num', auto_daily_cap: 'int', thread_daily_cap: 'int', retention_days: 'intnull', signature: 'text', tone: 'text', membership_name: 'text', alert_topic: 'text', timezone: 'text' };
 
 async function testService(d: Deps, storeId: string, service: string): Promise<{ service: string; ok: boolean; detail: string }> {
   const one = async (fn: () => Promise<string>) => { try { return { service, ok: true, detail: await fn() }; } catch (e) { return { service, ok: false, detail: errText(e) }; } };
@@ -157,11 +172,8 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         const st = p.store ?? {};
         const fields: Record<string, Any> = {};
         for (const k of STORE_FIELDS) if (st[k] !== undefined) fields[k] = typeof st[k] === 'string' ? cleanLine(st[k], 200) : st[k];
-        if (fields.shopify_domain) {
-          const dom = String(fields.shopify_domain).toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-          if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(dom)) throw bad("Use the store's .myshopify.com address (Shopify admin → Settings → Domains shows it), not the public website address.");
-          fields.shopify_domain = dom;
-        }
+        if (fields.shopify_domain) fields.shopify_domain = shopDomain(fields.shopify_domain);
+        if (fields.timezone !== undefined) fields.timezone = zone(fields.timezone);
         if (fields.support_email !== undefined) { fields.support_email = normEmail(fields.support_email); if (!fields.support_email) throw bad('Support email must be a full email address.'); }
         if (fields.color !== undefined && !/^#[0-9a-f]{6}$/i.test(fields.color)) delete fields.color;
         let storeId: string = st.id;
@@ -193,11 +205,13 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         if (master(d).length < 32) throw bad('Set the KEYS_ENCRYPTION_KEY secret in Supabase first (SETUP.md, step 3). Keys are only ever stored encrypted.');
         if (svc === 'shopify') {
           const cur = (await loadCreds(d, p.store_id)).shopify;
+          if (s.shopify_domain) cur.domain = shopDomain(s.shopify_domain);          // saved together with the key, and only if both work
           const next = { clientId: String(s.client_id ?? '').trim() || cur.clientId, clientSecret: String(s.client_secret ?? '').trim() || cur.clientSecret, adminToken: String(s.admin_token ?? '').trim() || cur.adminToken };
           if (!cur.domain) throw bad('Save the store\'s .myshopify.com address first.');
           const msg = await new Shopify({ domain: cur.domain, ...next }, d.fetch, d.env('SHOPIFY_API_VERSION') ?? '2026-07', d.now).ping().catch((e) => { throw bad(`Not saved. ${errText(e)}`); });
           await saveCredential(d, p.store_id, 'shopify', next);
-          return ok({ detail: msg });
+          const [store] = await d.db.q<Any>('update stores set shopify_domain = $2 where id = $1 returning *', [p.store_id, cur.domain]);
+          return ok({ detail: msg, store });
         }
         if (svc === 'reign') {
           const key = String(s.key ?? '').trim();
@@ -212,10 +226,11 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
           const key = String(s.key ?? '').trim();
           const msg = await pingAI(d.fetch, key).catch((e) => { throw bad(`Not saved. ${errText(e)}`); });
           await saveCredential(d, p.store_id, 'ai', { key });
-          return ok({ detail: msg });
+          return ok({ detail: msg, retried: await retryStuck(d, p.store_id) });       // emails that got stuck on the old key
         }
         throw bad('Unknown service.');
       }
+      case 'retry_stuck': { await member(); const n = await retryStuck(d, p.store_id); return ok({ retried: n, jobs: (await tick(d, p.store_id, 25_000)).jobs }); }
       case 'clear_keys': { await member(true); if (!['shopify', 'reign', 'ai'].includes(p.service)) throw bad('Unknown service.'); await clearCredential(d, p.store_id, p.service); return ok(); }
 
       case 'test': {
@@ -228,23 +243,29 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
 
       // ----- inboxes -----
       case 'connect_imap': {
-        const m = await member(true);
+        await member(true);
         if (master(d).length < 32) throw bad('Set the KEYS_ENCRYPTION_KEY secret in Supabase first (SETUP.md, step 3).');
         const email = normEmail(p.email), password = String(p.password ?? '').replace(/\s+/g, '');     // app passwords are shown with spaces
         if (!email) throw bad('Enter the full email address of the inbox.');
         if (!password) throw bad('Paste the app password.');
         if (/@atomicmail\.io$/i.test(email) || p.provider === 'atomic') throw bad('Atomic Mail does not offer IMAP or SMTP yet, so it cannot be connected. Use Paste mode for that inbox. Nothing about the inbox was changed.');
-        const cfg = imapConfigFor(String(p.provider ?? 'other'), email, p.custom ?? {});
+        await onlyHere(d, p.store_id, email);
+        let cfg;
+        // MAIL_TEST_LOCAL is only ever set by the tests, which run a mail server on their own machine
+        try { cfg = imapConfigFor(String(p.provider ?? 'other'), email, d.env('MAIL_TEST_LOCAL') === '1' ? p.custom ?? {} : safeCustom(p.custom)); } catch (e) { throw bad(errText(e)); }
         const plug = await d.mail({ provider: 'imap', config: cfg, email }, { password });
         const detail = await plug.test().catch((e) => { throw bad(`Not connected. ${errText(e)}`); });
-        const startAt = p.start_at ? new Date(p.start_at) : d.now();
+        const startAt = p.start_at ? new Date(p.start_at) : new Date(d.now());
         if (Number.isNaN(startAt.getTime())) throw bad('That start date is not a date.');
-        const cursor = await plug.startCursor(p.start_at ? startAt : null);
+        // Connected again after its sign-in stopped working: carry on where it stopped, so nothing that arrived meanwhile is missed.
+        const [was] = await d.db.q<Any>(`select cursor, start_at from mail_connections where store_id = $1 and email = $2 and provider = 'imap' and status <> 'disconnected' and cursor is not null`, [p.store_id, email]);
+        const cursor = was && !p.start_at ? was.cursor : await plug.startCursor(p.start_at ? startAt : null);
+        if (was && !p.start_at) startAt.setTime(new Date(was.start_at).getTime());
         const [c] = await d.db.q<Any>(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, 'imap', $2, $3::text::jsonb, $4, $5::text::jsonb, $6, 'active', now())
           on conflict (store_id, email) do update set provider = 'imap', config = excluded.config, secret_enc = excluded.secret_enc, cursor = excluded.cursor, start_at = excluded.start_at, status = 'active', last_error = null, last_ok_at = now() returning id`,
           [p.store_id, email, JSON.stringify(cfg), await seal(master(d), { password }), JSON.stringify(cursor), startAt.toISOString()]);
         await event(d, p.store_id, null, 'lookup', `Inbox connected: ${email}`, 'Only mail that arrives from now on is read. Nothing in the inbox is changed.');
-        void m; return ok({ connection_id: c.id, detail });
+        return ok({ connection_id: c.id, detail });
       }
       case 'oauth_start': {
         const m = await member(true);
@@ -280,9 +301,12 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         const email = normEmail(p.email); if (!email) throw bad('Enter a full email address.');
         const role = p.role === 'owner' ? 'owner' : 'agent';
         await d.db.q(`insert into invites (store_id, email, role, invited_by) values ($1, $2, $3, $4) on conflict (store_id, email) do update set role = excluded.role, accepted_at = null`, [p.store_id, email, role, m.userId]);
-        let sent = true, why = '';
-        try { await d.inviteUser?.(email); } catch (e) { sent = false; why = errText(e); }
-        return ok({ email, role, email_sent: sent, note: sent ? 'Invitation email sent.' : `The invitation is saved, but the email could not be sent (${why}). They can still sign up with this exact address and will get access.` });
+        let sent = false, note: string;
+        try {
+          sent = (await d.inviteUser?.(email)) !== 'exists';
+          note = sent ? 'Invitation email sent.' : 'This person already has a login, so no email was sent. Tell them to log in: this store is there from their next login.';
+        } catch (e) { note = `The invitation is saved, but the email could not be sent (${errText(e)}). Make their login by hand in Supabase: Authentication → Users → Add user, with exactly this address.`; }
+        return ok({ email, role, email_sent: sent, note });
       }
       case 'cancel_invite': { await member(true); await d.db.q('delete from invites where id = $1 and store_id = $2 and accepted_at is null', [p.invite_id, p.store_id]); return ok(); }
       case 'remove_member': {
@@ -365,6 +389,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
           if (kind === 'text') v = k === 'alert_topic' ? (String(v).trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || null) : cleanLine(v, 200);
           else if (kind === 'intnull') { v = v === null || v === '' ? null : Math.round(Number(v)); if (v !== null && (!Number.isFinite(v) || v < 7)) throw bad('Keep emails for at least 7 days, or leave it blank to keep them forever.'); }
           else { v = kind === 'int' ? Math.round(Number(v)) : Number(v); if (!Number.isFinite(v) || v < 0) throw bad(`${k.replace(/_/g, ' ')} must be a number, 0 or more.`); }
+          if (k === 'timezone') v = zone(v);
           if (k === 'alert_topic' && v && v.length < 12) throw bad('Make the alert topic at least 12 letters and numbers, so nobody can guess it.');
           vals.push(v); sets.push(`${k} = $${vals.length}`);
         }
@@ -382,7 +407,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         await member(true);
         const [s] = await d.db.q<Any>('select * from stores where id = $1', [p.store_id]);
         if (!s.alert_topic) throw bad('Set an alert topic first.');
-        await alertOwner(d, s, 'Test alert. Phone alerts are working.');
+        if (!(await alertOwner(d, s, 'Test alert. Phone alerts are working.'))) throw new HttpError(502, 'The alert was not accepted by ntfy.sh. Try again in a few minutes, or pick a different topic.');
         return ok();
       }
       case 'delete_customer': {
@@ -390,7 +415,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         const [c] = await d.db.q<Any>('select id, email from customers where id = $1 and store_id = $2', [p.customer_id, p.store_id]);
         if (!c) throw new HttpError(404, 'Customer not found');
         const files = await d.db.q<Any>(`select a.storage_path from attachments a join messages m on m.id = a.message_id join tickets t on t.id = m.ticket_id where t.customer_id = $1 and a.storage_path is not null`, [c.id]);
-        if (files.length) await d.files.remove(files.map((f) => f.storage_path)).catch(() => {});
+        if (files.length) await d.files.remove(files.map((f) => f.storage_path)).catch((e) => { throw new HttpError(502, `Nothing was deleted yet: their saved photos could not be removed (${errText(e)}). Try again in a minute.`); });
         await d.db.q('delete from customers where id = $1', [c.id]);     // threads, emails, attachments, examples and actions go with it
         return ok({ deleted_files: files.length, note: 'Their emails and details are deleted here. The action log keeps the amounts and ids (no names or emails). Their data in Shopify, Reign and the inbox itself is not touched.' });
       }
@@ -410,7 +435,9 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         if (!t) throw new HttpError(404, 'Thread not found');
         const found = await shopifyFor(d, await loadCreds(d, p.store_id)).ordersByNumber(String(p.order_number ?? ''));
         if (!found.length) throw bad('No order with that number was found in Shopify.');
-        const o = found[0];
+        const exact = found.filter((x) => x.name.replace(/\W/g, '').toLowerCase() === String(p.order_number).replace(/\W/g, '').toLowerCase());
+        if (found.length > 1 && exact.length !== 1) throw bad(`More than one order has that number: ${found.map((x) => x.name).join(', ')}. Type it exactly as Shopify shows it.`);
+        const o = exact[0] ?? found[0];
         const facts = { ...(t.facts ?? { customerEmail: t.customer_email, membership: null, pastActions: [] }), order: o, orderVerified: true, orderMismatch: false, pinned: true };
         await d.db.q(`update tickets set facts = $2::text::jsonb, order_verified = true, order_number = $3, shopify_order_id = $4, product = $5, amount = $6, tracking_url = $7 where id = $1`, [t.id, JSON.stringify(facts), o.name.replace('#', ''), o.legacyId, o.product, Number(o.total), o.trackingUrl]);
         await event(d, p.store_id, t.id, 'lookup', `Order ${o.name} linked by you`, `Placed with ${o.email}`);
@@ -446,11 +473,14 @@ export async function handleOAuthCallback(d: Deps, query: Record<string, string>
     const plug = provider === 'google' ? new GoogleMail(oa, { refreshToken: tok.refreshToken }, d.fetch, d.now) : new MicrosoftMail(oa, { refreshToken: tok.refreshToken }, d.fetch, d.now);
     const email = (await plug.profile()).email;
     if (!email) return back('Signed in, but the email address could not be read.', false);
-    const cursor = await plug.startCursor(null);
+    await onlyHere(d, st.s, email);
+    // signed in again after it stopped working: carry on where it stopped, so nothing that arrived meanwhile is missed
+    const [was] = await d.db.q<Any>(`select cursor, start_at from mail_connections where store_id = $1 and email = $2 and provider = $3 and status <> 'disconnected' and cursor is not null`, [st.s, email, provider]);
+    const cursor = was?.cursor ?? await plug.startCursor(null), startAt = new Date(was?.start_at ?? d.now()).toISOString();
     const secret = plug.newSecret?.() ?? { refreshToken: tok.refreshToken };
-    await d.db.q(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, $2, $3, '{}'::jsonb, $4, $5::text::jsonb, now(), 'active', now())
-      on conflict (store_id, email) do update set provider = excluded.provider, secret_enc = excluded.secret_enc, cursor = excluded.cursor, start_at = now(), status = 'active', last_error = null, last_ok_at = now()`,
-      [st.s, provider, email, await seal(master(d), secret), JSON.stringify(cursor)]);
+    await d.db.q(`insert into mail_connections (store_id, provider, email, config, secret_enc, cursor, start_at, status, last_ok_at) values ($1, $2, $3, '{}'::jsonb, $4, $5::text::jsonb, $6, 'active', now())
+      on conflict (store_id, email) do update set provider = excluded.provider, secret_enc = excluded.secret_enc, cursor = excluded.cursor, start_at = excluded.start_at, status = 'active', last_error = null, last_ok_at = now()`,
+      [st.s, provider, email, await seal(master(d), secret), JSON.stringify(cursor), startAt]);
     await event(d, st.s, null, 'lookup', `Inbox connected: ${email}`, 'Only mail that arrives from now on is read. Nothing in the inbox is changed.');
     return back(`${email} is connected.`, true);
   } catch (e) { return back(errText(e), false); }

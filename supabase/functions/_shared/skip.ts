@@ -6,8 +6,10 @@ export type SkipKind = 'own' | 'bounce' | 'auto_reply' | 'no_reply' | 'bulk' | '
 
 const NO_REPLY = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply|noreply|mailer[-_.]?daemon|postmaster|bounce[s]?|notifications?|notify|alerts?|newsletter|news|marketing|info-noreply|auto[-_.]?confirm|automated|system)([+\-_.].*)?@/i;
 const BOUNCE_FROM = /^(mailer[-_.]?daemon|postmaster|bounce[s]?)([+\-_.].*)?@/i;
-const BOUNCE_SUBJECT = /^(undeliver(ed|able)|delivery status notification|mail delivery (failed|subsystem|failure)|returned mail|failure notice|delivery failure|message not delivered|undelivered mail returned)/i;
-const AUTO_SUBJECT = /^(auto(matic)?[- ]?(reply|response)|out of (the )?office|ooo\b|autoreply|away from (my|the) (desk|office)|on (vacation|holiday|leave)\b|i am (currently )?(out|away)|thank you for (your )?(email|message|contacting)[^\n]{0,40}(received|auto))/i;
+// Only wording that mail servers use. "Undelivered package" is a real customer.
+const BOUNCE_SUBJECT = /^(undeliverable:|undelivered mail returned|delivery status notification|mail delivery (failed|subsystem|failure)|returned mail:|failure notice$|delivery failure\b.*\b(mail|message)|message not delivered$)/i;
+// "On vacation, please hold my order" is a real customer too. Real auto-replies say so in their hidden headers, which are checked first.
+const AUTO_SUBJECT = /^(auto(matic)?[- ]?(reply|response)|out of (the )?office|ooo\b|autoreply)/i;
 
 export function skipReason(e: InEmail, storeEmails: string[]): { kind: SkipKind; why: string } | null {
   const h = e.headers ?? {};

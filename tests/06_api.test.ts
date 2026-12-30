@@ -18,7 +18,7 @@ before(async () => {
   other = await addStore(db, 'Second Store', 'help@second.example');
   for (const [tok, mail, aal] of [['james', 'james@example.com', 'aal2'], ['james-nocode', 'james@example.com', 'aal1'], ['stranger', 'stranger@example.com', 'aal2'], ['va', 'va@example.com', 'aal2']] as const) {
     const id = (await db.q<any>('select id from auth.users where email = $1', [mail]))[0]?.id ?? (await addUser(db, mail));
-    w.users.set(tok, { userId: id, email: mail, aal });
+    w.users.set(tok, { userId: id, email: mail, aal, emailConfirmed: true });
   }
   await connectAll(w, store);
   w.shopify.add({ name: '#48213', email: 'dana@example.com', id: '48213' });

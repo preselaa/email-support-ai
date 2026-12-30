@@ -81,8 +81,8 @@ function microsoft(url: string, init: RequestInit, now: () => number): Response 
 
 before(async () => {
   db = await makeDb(); store = await presela(db); w = makeWorld(db, { OWNER_EMAIL: 'james@example.com' });
-  w.users.set('james', { userId: await addUser(db, 'james@example.com'), email: 'james@example.com', aal: 'aal2' });
-  w.users.set('va', { userId: await addUser(db, 'va@example.com'), email: 'va@example.com', aal: 'aal2' });
+  w.users.set('james', { userId: await addUser(db, 'james@example.com'), email: 'james@example.com', aal: 'aal2', emailConfirmed: true });
+  w.users.set('va', { userId: await addUser(db, 'va@example.com'), email: 'va@example.com', aal: 'aal2', emailConfirmed: true });
   await handleAdmin(w.deps, { headers: { authorization: 'Bearer james' }, body: { action: 'whoami' } });
   await db.q(`insert into store_members (store_id, user_id, role) values ($1, $2, 'agent')`, [store, w.users.get('va')!.userId]);
   await connectAll(w, store, { inbox: null });
@@ -144,7 +144,7 @@ test('step 7 (Google): still works after the sign-in refreshes, and replies stay
   await db.q(`update jobs set status = 'done'`);
   await tick(w.deps);
   assert.ok(G.refreshes > before, 'a fresh pass was fetched with the saved sign-in');
-  const t = await one(`select t.id, t.provider_thread_id, t.status from tickets t join messages m on m.ticket_id = t.id where m.provider_message_id = $1`, ['gmail:' + id]);
+  const t = await one(`select t.id, t.provider_thread_id, t.status from tickets t join messages m on m.ticket_id = t.id where m.provider_message_id like $1`, ['%:gmail:' + id]);
   assert.equal(t.provider_thread_id, 'thread-blue'); assert.equal(t.status, 'pending');
   hours(2);
   await sendReply(w.deps, { ticketId: t.id, sentBy: 'human', userId: null });
@@ -192,12 +192,12 @@ test('step 7 (Microsoft): sign-in asks for Mail.Read and Mail.Send only, then co
 
 test('step 7 (Microsoft): reads new mail in pages; the rotating sign-in is saved every time, so it survives refreshes', async () => {
   await tick(w.deps);
-  assert.equal((await db.q(`select 1 from messages where subject = 'Before connecting' and provider_message_id like 'ms:%'`)).length, 0);
+  assert.equal((await db.q(`select 1 from messages where subject = 'Before connecting' and provider_message_id like '%:ms:%'`)).length, 0);
   await db.q('update stores set paused = true');
   const t0 = w.clock.now.getTime();
   for (let i = 0; i < 70; i++) M.add(rawMail(`ms${i}@example.com`, `MS question ${i}`, 'msq' + i), new Date(t0 + 1000 * (1 + Math.floor(i / 3))).toISOString());    // several share the same second
   await tick(w.deps);
-  assert.equal((await db.q(`select 1 from messages where provider_message_id like 'ms:%'`)).length, 70);
+  assert.equal((await db.q(`select 1 from messages where provider_message_id like '%:ms:%'`)).length, 70);
   await db.q('update stores set paused = false'); await db.q(`update jobs set status = 'done'`);
   const valueCalls = () => w.requests.filter((x) => x.includes('/$value')).length;
   const n = valueCalls();

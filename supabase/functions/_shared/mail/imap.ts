@@ -19,8 +19,19 @@ export const PRESETS: Record<string, { label: string; imapHost: string; smtpHost
   zoho: { label: 'Zoho Mail', imapHost: 'imap.zoho.com', smtpHost: 'smtp.zoho.com', help: 'Zoho → My Account → Security → App passwords. IMAP must be switched on in Zoho Mail settings' },
   fastmail: { label: 'Fastmail', imapHost: 'imap.fastmail.com', smtpHost: 'smtp.fastmail.com', help: 'Fastmail → Settings → Privacy & Security → App passwords' },
   gmx: { label: 'GMX', imapHost: 'imap.gmx.com', smtpHost: 'mail.gmx.com', help: 'GMX → Settings → POP3 & IMAP: allow IMAP. Use your normal password or an app password' },
-  icloud: { label: 'iCloud Mail', imapHost: 'imap.mail.me.com', smtpHost: 'smtp.mail.me.com', smtpPort: 587, help: 'appleid.apple.com → Sign-In and Security → App-Specific Passwords', note: 'iCloud only sends on port 587, which Supabase blocks. Reading works; sending needs the separate worker (see SETUP.md).' },
+  icloud: { label: 'iCloud Mail', imapHost: 'imap.mail.me.com', smtpHost: 'smtp.mail.me.com', smtpPort: 587, help: 'appleid.apple.com → Sign-In and Security → App-Specific Passwords', note: 'iCloud only sends on port 587, and Supabase blocks that port. So iCloud cannot be connected. Use Paste mode for it.' },
 };
+
+/** Server names typed by hand: only real, public mail servers on the normal mail ports. Never an address inside our own network. */
+export function safeCustom(custom: Any): Partial<ImapConfig> {
+  const host = (v: unknown) => {
+    const h = String(v ?? '').trim().toLowerCase().replace(/\.$/, ''); if (!h) return undefined;
+    if (!/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(h) || /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|arpa)$/.test(h))
+      throw new Error(`"${h.slice(0, 80)}" is not a mail server name. It looks like imap.example.com.`);
+    return h;
+  };
+  return { imapHost: host(custom?.imapHost), smtpHost: host(custom?.smtpHost) };      // ports, login name and security are not up for choice: 993 and 465, always encrypted
+}
 
 export function imapConfigFor(provider: string, email: string, custom: Partial<ImapConfig> = {}): ImapConfig {
   const p = PRESETS[provider];
@@ -35,6 +46,12 @@ export function imapConfigFor(provider: string, email: string, custom: Partial<I
 }
 
 const friendly = (e: Any, what: string): Error => {
+  const out = plain(e, what);
+  // The server said no, or was never reached: this email certainly did not go out. Anything else stays "not sure".
+  if (Number(e?.responseCode) >= 400 || ['EAUTH', 'EDNS', 'EENVELOPE', 'ECONNREFUSED', 'ENOTFOUND'].includes(e?.code) || e?.notSent) (out as Any).notSent = true;
+  return out;
+};
+const plain = (e: Any, what: string): Error => {
   const msg = String(e?.responseText ?? e?.response ?? e?.message ?? e);
   if (e?.authenticationFailed || /auth|login|credentials|password/i.test(msg)) return new Error(`${what}: the email company did not accept the login. Check the email address, and use an APP PASSWORD (not your normal password).`);
   if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)) return new Error(`${what}: the server name could not be found. Check the spelling.`);
@@ -91,18 +108,26 @@ export class ImapSmtp implements MailPlug {
     return this.withInbox(async (c) => {
       const uidValidity = String(c.mailbox.uidValidity);
       let last = Number(cursor?.lastUid ?? 0);
-      // The mailbox was rebuilt by the provider: old positions mean nothing. Start from "now" rather than re-reading everything.
-      if (cursor?.uidValidity && cursor.uidValidity !== uidValidity) last = Number(c.mailbox.uidNext ?? 1) - 1;
-      const all: number[] = ((await c.search({ uid: `${last + 1}:*` }, { uid: true })) || []).filter((u: number) => u > last).sort((a: number, b: number) => a - b);
+      const at = new Date().toISOString();
+      let since: Date | null = null, all: number[];
+      if (cursor?.uidValidity && cursor.uidValidity !== uidValidity) {
+        // The mailbox was rebuilt by the provider: old positions mean nothing. Read what arrived since the last check. (Already saved emails are skipped by their Message-ID.)
+        since = new Date((cursor.at ? Date.parse(cursor.at) : Date.now()) - 10 * 60_000); last = 0;
+        all = (await c.search({ since }, { uid: true })) || [];
+      } else all = ((await c.search({ uid: `${last + 1}:*` }, { uid: true })) || []).filter((u: number) => u > last);
+      all.sort((a: number, b: number) => a - b);
+      if (since && !all.length) last = Number(c.mailbox.uidNext ?? 1) - 1;
       const take = all.slice(0, limit);
       const emails: InEmail[] = [];
       if (take.length) {
         for await (const msg of c.fetch(take, { uid: true, source: true, internalDate: true }, { uid: true })) {
-          emails.push(await parseRaw(new Uint8Array(msg.source), `imap:${uidValidity}:${msg.uid}`, null, msg.internalDate ? new Date(msg.internalDate) : new Date()));
+          const got = msg.internalDate ? new Date(msg.internalDate) : new Date();
+          if (since && got < since) continue;       // IMAP searches by whole day, so the start of that day comes along too
+          emails.push(await parseRaw(new Uint8Array(msg.source), `imap:${uidValidity}:${msg.uid}`, null, got));
         }
       }
       emails.sort((a, b) => Number(a.providerId.split(':')[2]) - Number(b.providerId.split(':')[2]));
-      return { emails, cursor: { uidValidity, lastUid: take.length ? take[take.length - 1] : last }, more: all.length > take.length };
+      return { emails, cursor: { uidValidity, lastUid: take.length ? take[take.length - 1] : last, at }, more: all.length > take.length };
     });
   }
 
@@ -123,7 +148,7 @@ export class ImapSmtp implements MailPlug {
     const t = await this.smtp();
     try {
       const info = await t.sendMail({ envelope: { from: mail.from.email, to: [mail.to.email] }, raw: buildMime(mail) });
-      if (info.rejected?.length) throw new Error(`The address ${mail.to.email} was rejected by the mail server.`);
+      if (info.rejected?.length) throw Object.assign(new Error(`The address ${mail.to.email} was rejected by the mail server.`), { notSent: true });
       return { providerMessageId: mail.messageId };
     } catch (e) { throw friendly(e, 'Sending mail'); }
     finally { t.close(); }

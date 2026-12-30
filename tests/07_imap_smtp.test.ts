@@ -27,8 +27,8 @@ const withPhoto = (from: string, subject: string, extra = '') => [
 ].join('\r\n');
 
 before(async () => {
-  db = await makeDb(); store = await presela(db); w = makeWorld(db, { OWNER_EMAIL: 'james@example.com' });
-  w.users.set('james', { userId: await addUser(db, 'james@example.com'), email: 'james@example.com', aal: 'aal2' });
+  db = await makeDb(); store = await presela(db); w = makeWorld(db, { OWNER_EMAIL: 'james@example.com', MAIL_TEST_LOCAL: '1' });
+  w.users.set('james', { userId: await addUser(db, 'james@example.com'), email: 'james@example.com', aal: 'aal2', emailConfirmed: true });
   await handleAdmin(w.deps, { headers: { authorization: 'Bearer james' }, body: { action: 'whoami' } });
   await connectAll(w, store, { inbox: null });
   w.deps.mail = (conn, secret) => plugFor(w.deps, conn, secret);            // the REAL plug from here on

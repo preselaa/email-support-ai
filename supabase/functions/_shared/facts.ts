@@ -28,7 +28,12 @@ export async function findOrder(shopify: Shopify, customerEmail: string, text: s
 }
 
 export async function gatherFacts(d: Deps, creds: Creds, customerId: string, customerEmail: string, text: string, pinnedOrder: OrderFacts | null = null): Promise<Facts> {
-  const { order, mismatch } = pinnedOrder ? { order: pinnedOrder, mismatch: false } : await findOrder(shopifyFor(d, creds), customerEmail, text);
+  let pinned = pinnedOrder;
+  if (pinned) {        // an order the owner linked by hand is read again too, so its shipping status is never out of date
+    const shop = shopifyFor(d, creds);
+    if (shop.ready) pinned = (await shop.ordersByNumber(pinned.name)).find((o) => o.id === pinnedOrder!.id) ?? pinned;
+  }
+  const { order, mismatch } = pinned ? { order: pinned, mismatch: false } : await findOrder(shopifyFor(d, creds), customerEmail, text);
   let membership: ReignFacts | null = null;
   const reign = reignFor(d, creds);
   if (reign.ready) {

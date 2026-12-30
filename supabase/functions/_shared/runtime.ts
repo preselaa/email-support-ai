@@ -2,7 +2,7 @@
 // Nothing with logic lives here. All logic is in the other _shared files, which the tests cover.
 import postgres from 'postgres';
 import type { Deps } from './types.ts';
-import { pgDb, supabaseFiles, supabaseVerifier, supabaseInviter } from './pg.ts';
+import { pgDb, supabaseFiles, supabaseVerifier, supabaseInviter, supabaseKey } from './pg.ts';
 import { plugFor } from './mail/index.ts';
 import type { Req, Res } from './api.ts';
 
@@ -12,7 +12,7 @@ const env = (k: string) => Deno.env.get(k);
 let cached: Deps | null = null;
 export function deps(): Deps {
   if (cached) return cached;
-  const url = env('SUPABASE_URL')!, service = env('SUPABASE_SERVICE_ROLE_KEY')!, anon = env('SUPABASE_ANON_KEY') ?? service;
+  const url = env('SUPABASE_URL')!, service = supabaseKey(env, 'secret'), anon = supabaseKey(env, 'public') || service;
   const dbUrl = env('SUPABASE_DB_URL');
   if (!dbUrl) throw new Error('SUPABASE_DB_URL is missing.');
   const sql = postgres(dbUrl, { prepare: false, max: 3, idle_timeout: 20, connect_timeout: 10, onnotice: () => {} });

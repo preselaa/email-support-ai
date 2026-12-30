@@ -2,7 +2,7 @@
 // Permissions asked for: Mail.Read + Mail.Send. Not Mail.ReadWrite: Microsoft itself then refuses any delete, move or mark-as-read.
 import type { MailPlug, InEmail, OutMail, FetchResult, Any } from '../types.ts';
 import { parseRaw, buildMime, b64 } from './mime.ts';
-import type { OAuthApp, OAuthSecret } from './google.ts';
+import { notSent, type OAuthApp, type OAuthSecret } from './google.ts';
 
 export const MS_SCOPES = ['offline_access', 'https://graph.microsoft.com/Mail.Read', 'https://graph.microsoft.com/Mail.Send', 'https://graph.microsoft.com/User.Read'];
 const AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
@@ -29,8 +29,8 @@ export class MicrosoftMail implements MailPlug {
     const r = await this.f(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: this.app.clientId, client_secret: this.app.clientSecret, refresh_token: this.secret.refreshToken, grant_type: 'refresh_token', scope: MS_SCOPES.join(' ') }) });
     const j: Any = await r.json().catch(() => ({}));
     if (!r.ok || !j.access_token) {
-      if (j.error === 'invalid_grant') throw new Error('Microsoft sign-in has expired or was removed. Click Connect Outlook again.');
-      throw new Error(`Microsoft sign-in refresh failed (${j.error ?? r.status}).`);
+      if (j.error === 'invalid_grant') throw notSent('Microsoft sign-in has expired or was removed. Click Connect Outlook again.');
+      throw notSent(`Microsoft sign-in refresh failed (${j.error ?? r.status}).`);
     }
     // Microsoft hands out a NEW long-lasting token on every refresh. It must be saved, or the sign-in dies.
     if (j.refresh_token && j.refresh_token !== this.secret.refreshToken) { this.secret = { refreshToken: j.refresh_token }; this.rotated = this.secret; }
@@ -86,7 +86,7 @@ export class MicrosoftMail implements MailPlug {
 
   async send(mail: OutMail): Promise<{ providerMessageId: string | null }> {
     const r = await this.f(`${GRAPH}/me/sendMail`, { method: 'POST', headers: { Authorization: `Bearer ${await this.token()}`, 'Content-Type': 'text/plain' }, body: b64(new TextEncoder().encode(buildMime(mail, this.now()))) });
-    if (r.status !== 202 && !r.ok) { const j: Any = await r.json().catch(() => null); throw new Error(`Outlook would not send (${r.status}): ${String(j?.error?.message ?? '').slice(0, 160)}`); }
+    if (r.status !== 202 && !r.ok) { const j: Any = await r.json().catch(() => null); throw Object.assign(new Error(`Outlook would not send (${r.status}): ${String(j?.error?.message ?? '').slice(0, 160)}`), { notSent: r.status < 500 }); }
     return { providerMessageId: mail.messageId };
   }
 

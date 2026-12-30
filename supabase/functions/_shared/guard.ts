@@ -2,63 +2,119 @@
 //   block = cannot be sent until fixed.   warn = shown to the owner, and stops auto-send.
 import type { Facts, Flag } from './types.ts';
 
-export type Claim = 'refund' | 'cancel' | 'replacement' | 'address';
+export type Claim = 'refund' | 'cancel' | 'replacement' | 'address' | 'order_cancel';
 
-// "I've refunded", "your refund has been processed", "is now cancelled", "we sent a replacement"...
-const DONE = '(?:i\\s?(?:have|\'ve|’ve)|we\\s?(?:have|\'ve|’ve)|i|we|has been|have been|is now|are now|was|were|is|been|already|just|successfully)';
+// How this works: each sentence is checked against wordings that say something IS done ("I've refunded", "your refund has been
+// processed", "is now cancelled", "you won't be billed again"). Then the start of that sentence is read: an offer ("I can..."),
+// a condition ("if you...", "once we...") or a "not" means it is not a claim. Both lists of examples are in tests/samples/claims.ts.
+const ME = "(?:i|we)(?:\\s?(?:have|had|'ve)|\\s+just|\\s+already|\\s+now)?";                       // I've, we have, I just
+const BE = "(?:has|have|had|is|are|was|were|'s|'re|'ve|been|being|now|already|just|successfully|officially)";
+const W = (n: number) => `(?:[\\w'-]+\\s+){0,${n}}?`;                                             // up to n words in between
+const PLAN = "(?:membership|subscription|vip(?: club| program)?|billing|auto-?\\s?(?:renew(?:al)?|pay|ship)|renewal|enrollment|recurring (?:charges?|payments?)|future (?:charges?|payments?))";
+const STOP = "(?:cancel(?:l)?ed|ended|stopped|terminated|closed|deactivated|discontinued|turned off|switched off|shut off)";
+const PAID = "(?:issued|processed|sent|submitted|initiated|completed|approved|made|given|gave|applied|authorized|released|started|put through|gone through)";
+const NOT_GOODS = "(?:order|address|email|link|tracking|message|label|code|password|invoice|copy|card|charge)\\b";
+const r = (src: string) => new RegExp(src, 'gi');
+
 const CLAIMS: Record<Claim, RegExp[]> = {
   refund: [
-    new RegExp(`\\b${DONE}\\s+(?:\\w+\\s+){0,3}?(?:refunded|reimbursed|credited back)\\b`, 'i'),
-    new RegExp(`\\b${DONE}\\s+(?:\\w+\\s+){0,3}?(?:issued|processed|sent|submitted|initiated|completed|approved)\\s+(?:\\w+\\s+){0,4}?refund\\b`, 'i'),
-    /\b(?:your|the|a|full|partial)\s+refund\s+(?:of\s+\S+\s+)?(?:has been|was|is|is now|has already been)\s+(?:\w+\s+)?(?:issued|processed|sent|completed|approved|on its way|initiated|submitted)\b/i,
-    /\b(?:i'm|i am|we're|we are)\s+refunding\b/i,
-    /\brefund\s+(?:is\s+)?(?:on its way|complete|done)\b/i,
+    r(`\\b(?:${ME}|${BE})\\s+${W(4)}(?:refunded|reimbursed)\\b`),
+    r(`\\b${ME}\\s+${W(3)}${PAID}\\s+${W(5)}(?:refund|credit|reversal|reimbursement)\\b`),
+    r(`\\b${ME}\\s+${W(3)}(?:returned|sent|given|credited|put|paid)\\s+${W(3)}(?:money|payment|funds|\\$\\s?[\\d.,]+)\\s*(?:back\\b|to your)`),
+    r(`\\b${ME}\\s+${W(3)}(?:reversed|voided|credited)\\b`),
+    r(`\\b(?:charges?|payments?)\\s+${W(3)}(?:${BE}\\s+)+${W(2)}(?:reversed|voided|refunded|returned|credited)\\b`),
+    r(`\\b(?:refund|reimbursement|credit)\\b(?:\\s+(?:of|for)\\s+\\S+)?\\s+(?:${BE}\\s+)+${W(2)}(?:${PAID}|processing|in progress|underway|on (?:its|the) way|complete|done|scheduled|pending)\\b`),
+    r(`\\b(?:refund|money|funds|payment)\\s+(?:is\\s+)?(?:now\\s+|already\\s+)?(?:on (?:its|the) way|headed)\\b(?:[^.!?\\n]{0,12}\\bback\\b)?`),
+    r(`\\b(?:refund|money|funds|credit)\\b[^.!?\\n]{0,30}\\b(?:should|will|may)\\s+${W(2)}(?:appear|show|arrive|post|land|reach|hit|be back|be in)\\b`),
+    r(`\\b(?:allow|give it|takes?)\\b[^.!?\\n]{0,40}\\bfor\\s+(?:it|the (?:refund|money|credit|funds)|your (?:refund|money))\\s+to\\s+(?:appear|show|arrive|post|land|reach|hit)\\b`),
+    r(`\\byou(?:'ll| will| should)\\s+${W(1)}(?:see|receive|get|have)\\s+${W(3)}(?:refund|money back|credit|funds)\\b`),
+    r(`\\b(?:i'm|i am|we're|we are)\\s+${W(2)}(?:refunding|reimbursing|issuing|processing)\\b`),
+    r(`\\brefund\\s+(?:sent|issued|processed|complete|completed|done)\\b`),
+    r(`\\$\\s?\\d[\\d.,]*\\s+(?:${BE}\\s+)+${W(2)}(?:returned|refunded|reversed|credited|sent back|given back)\\b`),
+    r(`\\brefund\\s+(?:just |already |now )?went through\\b`),
+    r(`\\b(?:expect|look for|watch for)\\s+${W(2)}(?:refund|money back|credit)\\b`),
+    r(`\\bit\\s+(?:should|will|may|can)\\s+${W(3)}(?:show|appear|post|reflect)\\b[^.!?\\n]{0,40}\\b(?:business )?days\\b`),
+    r(`\\b(?:taken care of|handled|completed|finished)\\s+${W(2)}refund\\b`),
   ],
   cancel: [
-    new RegExp(`\\b${DONE}\\s+(?:\\w+\\s+){0,3}?cancel(?:l)?ed\\b`, 'i'),
-    /\b(?:membership|subscription|account|order|vip)\s+(?:\w+\s+){0,2}?(?:has been|is now|is|was|has already been)\s+(?:\w+\s+)?cancel(?:l)?ed\b/i,
-    /\byou (?:will not|won't|will no longer) be (?:charged|billed) (?:again|anymore|any more|going forward)\b/i,
-    /\b(?:there will be|you will (?:have|see)) no (?:further|more|future|additional) (?:recurring )?charges\b/i,
+    r(`\\b(?:${ME}|${BE})\\s+${W(4)}cancel(?:l)?ed\\b`),
+    r(`\\b${ME}\\s+${W(3)}${STOP}\\s+${W(3)}${PLAN}`),
+    r(`\\b${PLAN}\\s+${W(2)}(?:${BE}\\s+)+${W(2)}(?:${STOP}|inactive|over|off)\\b`),
+    r(`\\b${PLAN}\\s+cancel(?:l)?ed\\b`),
+    r(`\\b${ME}\\s+${W(2)}(?:unsubscribed|removed|unenrolled|taken)\\s+you\\b`),
+    r(`\\byou(?:'ve| have|'re| are| were)\\s+${W(2)}(?:been\\s+)?(?:unsubscribed|unenrolled|removed)\\b`),
+    r(`\\byou(?:'re| are)\\s+no longer\\s+(?:a member|subscribed|enrolled)\\b`),
+    r(`\\byou\\s+(?:will not|won't|will no longer|will never)\\s+(?:be (?:charged|billed)|see (?:any|another)|have (?:any|another)|get (?:any|another))\\b[^.!?\\n]{0,40}`),
+    r(`\\bno (?:more|further|future|additional|other)\\s+(?:recurring |membership |monthly )?(?:charges?|payments?|billing)\\b`),
+    r(`\\b(?:i'm|i am|we're|we are)\\s+${W(1)}cancel(?:l)?ing\\b`),
+    r(`\\b(?:we|i)\\s+(?:will not|won't|will no longer|will never)\\s+(?:charge|bill)\\s+(?:you|your)\\b`),
+    r(`\\bcancel(?:l)?ation\\s+(?:${BE}\\s+)+${W(2)}(?:${PAID}|complete|done|confirmed|final|effective|in effect)\\b`),
+    r(`\\b${ME}\\s+${W(3)}(?:${PAID}|confirmed|handled|finished|taken care of|took care of)\\s+${W(2)}cancel(?:l)?ation\\b`),
+    r(`\\btook care of\\s+${W(2)}cancel(?:l)?ation\\b`),
+    r(`\\b(?:card|account|bank)\\s+(?:will not|won't|will no longer|will never)\\s+be\\s+(?:charged|billed)\\b`),
+    r(`\\b${PLAN}\\s+(?:will not|won't|will no longer|will never)\\s+(?:renew|charge|bill|continue)\\b`),
   ],
   replacement: [
-    new RegExp(`\\b${DONE}\\s+(?:\\w+\\s+){0,3}?(?:sent|shipped|ordered|created|placed|dispatched|arranged)\\s+(?:\\w+\\s+){0,4}?replacement\\b`, 'i'),
-    /\b(?:a|your|the)\s+(?:free\s+)?replacement\s+(?:\w+\s+){0,2}?(?:has been|is|was)\s+(?:\w+\s+)?(?:sent|shipped|ordered|on its way|created|placed)\b/i,
-    /\breplacement is on (?:its|the) way\b/i,
+    r(`\\b${ME}\\s+${W(3)}(?:sent|shipped|mailed|ordered|created|placed|dispatched|arranged|reshipped)\\s+${W(5)}(?:replacement|new one|another one|new (?!${NOT_GOODS})\\w+)\\b`),
+    r(`\\b${ME}\\s+${W(2)}(?:put in|placed)\\s+${W(3)}for\\s+${W(1)}(?:replacement|new one)\\b`),
+    r(`\\breplacement\\s+(?:ships|shipped|goes out|leaves|went out)\\b`), r(`\\b${ME}\\s+${W(1)}reshipped\\b`),
+    r(`\\b(?:replacement|new one)\\s+${W(2)}(?:(?:${BE})\\s+)+${W(2)}(?:sent|shipped|mailed|ordered|dispatched|created|placed|arranged|on (?:its|the) way)\\b`),
+    r(`\\b(?:a|your|the) new\\s+(?!${NOT_GOODS})\\w+\\s+(?:(?:${BE})\\s+)*${W(1)}(?:sent|shipped|mailed|dispatched|on (?:its|the) way)\\b`),
+    r(`\\b(?:i'm|i am|we're|we are)\\s+${W(2)}(?:sending|shipping|mailing)\\s+${W(4)}(?:replacement|new one|another one)\\b`),
   ],
   address: [
-    new RegExp(`\\b${DONE}\\s+(?:\\w+\\s+){0,3}?(?:updated|changed|corrected|fixed|edited)\\s+(?:\\w+\\s+){0,3}?(?:shipping |delivery |mailing )?address\\b`, 'i'),
-    /\b(?:shipping |delivery |mailing )?address\s+(?:has been|is now|was)\s+(?:\w+\s+)?(?:updated|changed|corrected)\b/i,
+    r(`\\b${ME}\\s+(?:(?!your\\b|the\\b|an?\\b|us\\b|our\\b|see\\b|got\\b)[\\w'-]+\\s+){0,2}?(?:updated|changed|corrected|fixed|edited|switched|replaced)\\s+${W(3)}(?:address|shipping details|delivery details)\\b`),
+    r(`\\b(?:address|shipping details|delivery details)\\b[^.!?\\n,]{0,25}?\\s(?:(?:${BE})\\s+)+${W(1)}(?:updated|changed|corrected|fixed)\\b`),
+    r(`\\bnew address\\s+(?:is|has been)\\s+${W(2)}(?:on|added|saved|set|in)\\b`),
+    r(`\\b(?:order|package|it)\\s+(?:will|is going to)\\s+now\\s+(?:ship|go|be sent|be delivered)\\s+to\\b`),
   ],
+  order_cancel: [],        // filled in below: "cancelled" about an ORDER. Cancelling a membership does not prove this one.
 };
-// future or conditional wording is fine: "I can cancel it", "I'll refund you once...", "if you'd like, we can refund"
-const NOT_DONE = /\b(?:can|could|will|'ll|’ll|would|may|might|happy to|able to|if you(?:'d| would)? like|let me know|want me to|once|as soon as|before|not yet|haven't|have not|hasn't|has not|cannot|can't|unable|whether|should i|shall i|would you like)\b[^.?!\n]{0,60}$/i;
+const ORDER_CANCEL = /\border\b(?:\s+#?\w*\d+)?(?:\s+[\w'-]+){0,4}?\s+cancel(?:l)?ed\b|\bcancel(?:l)?ed\b(?:\s+[\w'-]+){0,3}?\s+order\b/i;
 
-export function findClaims(text: string): Claim[] {
-  const out: Claim[] = [];
-  for (const kind of Object.keys(CLAIMS) as Claim[]) {
-    let hit = false;
-    for (const base of CLAIMS[kind]) {
-      const re = new RegExp(base.source, 'gi');
-      for (const m of text.matchAll(re)) {
-        const lead = text.slice(Math.max(0, m.index! - 80), m.index!);
-        const sentenceLead = lead.slice(Math.max(lead.lastIndexOf('.'), lead.lastIndexOf('!'), lead.lastIndexOf('?'), lead.lastIndexOf('\n')) + 1);
-        if (NOT_DONE.test(sentenceLead + m[0].slice(0, 12)) && !/^(?:i|we)\s?(?:have|'ve|’ve)\b/i.test(m[0])) continue;
-        hit = true; break;
-      }
-      if (hit) break;
-    }
-    if (hit) out.push(kind);
+// ---- what makes it NOT a claim ----
+// a condition anywhere earlier in the sentence. ("Once again" and "After reviewing your account" are not conditions.)
+const CONDITION = /\b(?:if|unless|until|whether|in case|as soon as|whenever)\b|\bonce\b(?!\s+(?:again|more))|\b(?:when|after|before)\s+(?:you|we|it|they|the|this|that|your|a)\b/i;
+// an offer or a plan, right before the claim (same part of the sentence)
+const OFFER = /(?:\b(?:can|could|would|may|might|shall|able to|happy to|glad to|want me to|like me to|like us to|let me|going to|try to|need to|have to|cannot|unable|waiting|checking|working)\b|\b(?:i|we)(?:'ll| will|'d)\b)[^,;:]{0,70}$/i;
+const SURELY = /\b(?:confirm(?:ing)?|let you know|tell you|inform you|see|say|share|report|advise)\b[^,;:]{0,30}$/i;      // "I can confirm that..." IS a claim
+const NOT = /\b(?:not|never|cannot|nothing|no one)\b|n't\b/i;
+const YOU_DID = /\b(?:see|understand|know|noticed?|saw|think|believe|heard|sorry|said|mentioned|hear|told us|asked if|wrote that)\b[\w\s']{0,20}\byou(?:'ve| have| had)?\b/i;
+const QUESTION = /^\W*(?:(?:hi|hello|and|but|so)\b[^,]*,?\s*)?(?:is|was|were|has|have|had|did|do|does|are|can|could|would|will|should|which|what|when|why|who|how)\b/i;
+const LATER = /^[^.!?]{0,50}?\b(?:once|as soon as|when|if|after|until)\s+(?:we|you|i|it|they|the|this|that|your)\b/i;     // "is processed once we receive it"
+
+export const sentences = (text: string): string[] => text.replace(/[\u2018\u2019\u02bc]/g, "'").split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+
+function claimsIn(sentence: string): Claim[] {
+  const out = new Set<Claim>();
+  const asks = /\?\s*$/.test(sentence) && QUESTION.test(sentence);
+  for (const kind of Object.keys(CLAIMS) as Claim[]) for (const re of CLAIMS[kind]) for (const m of sentence.matchAll(re)) {
+    if (asks) continue;
+    const lead = sentence.slice(0, m.index!), said = m[0], after = sentence.slice(m.index! + said.length);
+    const mineAndDone = /^(?:i|we)\s?(?:have|'ve)\b/i.test(said);                 // "I've refunded": only a condition right before it takes that back
+    if (mineAndDone ? /\b(?:if|once|when|as soon as|after|until|unless|before|say|like)\s*$/i.test(lead) : CONDITION.test(lead)) continue;
+    if (!mineAndDone && /\b(?:is|are|'m|'re|am)\b|ing\b/i.test(said) && !/\b(?:been|was|were|now|already)\b/i.test(said) && LATER.test(after)) continue;
+    const near = lead.split(/[,;:]/).pop() ?? '';
+    if (!mineAndDone && OFFER.test(near) && !SURELY.test(near)) continue;
+    const denies = /\bno (?:more|further|future|additional|other)|won't|will not|will no longer|will never|no longer/i.test(said);
+    if (!denies && (NOT.test(said) || /(?:\b(?:not|never)|n't)\s*(?:yet\s*|been\s*|actually\s*)?$/i.test(lead))) continue;
+    if (YOU_DID.test(lead + said) && !/\b(?:i|we)(?:\s?(?:have|'ve))\b/i.test(said) ) continue;
+    if (kind === 'cancel' && ORDER_CANCEL.test(sentence) && !new RegExp(PLAN, 'i').test(sentence) && /cancel/i.test(said)) out.add('order_cancel');
+    else { out.add(kind); if (kind === 'cancel' && ORDER_CANCEL.test(sentence) && /cancel(?:l)?ed\b[^.]{0,40}\border\b/i.test(sentence)) out.add('order_cancel'); }
   }
-  return out;
+  return [...out];
+}
+export function findClaims(text: string): Claim[] {
+  return [...new Set(sentences(text).flatMap(claimsIn))];
 }
 
 /** Which claim each confirmed action type backs up. */
 export const ACTION_PROVES: Record<string, Claim[]> = {
-  refund: ['refund'], refund_last_charge: ['refund', 'cancel'], cancel_vip: ['cancel'], replacement: ['replacement'], update_address: ['address'],
+  refund: ['refund'], refund_last_charge: ['refund', 'cancel'], cancel_vip: ['cancel'], replacement: ['replacement'], update_address: ['address'], cancel_order: ['order_cancel'],
 };
 
-const CLAIM_WORDS: Record<Claim, string> = { refund: 'a refund was made', cancel: 'the membership was cancelled', replacement: 'a replacement was sent', address: 'the address was changed' };
-const CLAIM_FIX: Record<Claim, string> = { refund: 'Do the refund first', cancel: 'Do the cancel first', replacement: 'Send the replacement and tick it off first', address: 'Change the address and tick it off first' };
+const CLAIM_WORDS: Record<Claim, string> = { refund: 'a refund was made', cancel: 'the membership was cancelled', replacement: 'a replacement was sent', address: 'the address was changed', order_cancel: 'the order was cancelled' };
+const CLAIM_FIX: Record<Claim, string> = { refund: 'Do the refund first', cancel: 'Do the cancel first', replacement: 'Send the replacement and tick it off first', address: 'Change the address and tick it off first', order_cancel: 'Cancel the order in Shopify and tick it off first' };
 
 const money = (s: string) => [...s.matchAll(/(?:\$|usd\s?)\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/gi)].map((m) => Number(m[1].replace(/,/g, ''))).filter((n) => Number.isFinite(n));
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -80,7 +136,7 @@ const PROMISES: [RegExp, string][] = [
   [/\bwithin\s+\d+\s*(?:-|to|–)?\s*\d*\s*(?:hours?|business days?|days?|weeks?)\b/i, 'a time promise'],
   [/\b(?:free|complimentary)\s+(?:replacement|gift|shipping|upgrade|item|product)\b/i, 'something free'],
   [/\b\d{1,3}\s?%\s+(?:off|discount)\b|\b(?:discount|coupon|promo)\s+code\b/i, 'a discount'],
-  [/\b(?:full|partial)\s+refund\b/i, 'a refund offer'],
+  [/\b(?:full|partial)\s+refund\b|\b(?:i|we)(?:'ll| will| can)\s+(?:\w+\s+){0,3}refund\b/i, 'a refund offer'],
   [/\bcompensat(?:e|ion)\b|\bstore credit\b/i, 'compensation'],
 ];
 
@@ -90,6 +146,7 @@ export type GuardInput = {
   thread: string;                 // everything the customer and the store already wrote
   rule: string;                   // this email type's rule + example
   proven: Claim[];                // claims backed by a confirmed action
+  refundCents?: (number | null)[]; // the amounts of those confirmed refunds (null = done by hand, amount not known)
   allowedHosts: string[];         // link hosts the store allows (its own site, cancel page...)
 };
 
@@ -120,6 +177,16 @@ export function checkDraft(i: GuardInput): Flag[] {
     if (!i.proven.includes(c)) flags.push({ code: 'claim_' + c, level: 'block', text: `This reply says ${CLAIM_WORDS[c]}, but nothing shows it was done. ${CLAIM_FIX[c]}, or change the wording.` });
   }
 
+  // ...and the amount has to be right: a $10 refund does not prove "I've refunded $39.99"
+  const cents = i.refundCents ?? [];
+  if (i.proven.includes('refund') && cents.length && cents.every((c) => c != null)) {
+    const ok = [...(cents as number[]), (cents as number[]).reduce((x, y) => x + y, 0)];
+    for (const part of sentences(draft)) {
+      const said = money(part).map((n) => Math.round(n * 100));
+      if (said.length && claimsIn(part).includes('refund') && !said.some((n) => ok.includes(n))) { flags.push({ code: 'claim_refund_amount', level: 'block', text: `This reply says $${(said[0] / 100).toFixed(2)} was refunded, but the refund that really went through was $${((cents as number[])[0] / 100).toFixed(2)}. Fix the amount.` }); break; }
+    }
+  }
+
   const known = `${factsText(i.facts)}\n${i.thread}\n${i.rule}`;
 
   // 2. prices must come from the order, the membership, the thread or the rule
@@ -139,7 +206,7 @@ export function checkDraft(i: GuardInput): Flag[] {
     const m = draft.match(re);
     if (!m) continue;
     const phrase = m[0].toLowerCase();
-    const ruleAllows = i.rule.toLowerCase().includes(phrase) || re.test(i.rule);
+    const ruleAllows = i.rule.toLowerCase().includes(phrase) || re.test(i.rule) || (what === 'a refund offer' && /\b(?:refund|money[- ]back)/i.test(i.rule));
     if (!ruleAllows) flags.push({ code: 'promise', level: 'warn', text: `The reply makes ${what} ("${m[0]}") that this email type's rule does not mention.` });
   }
 
@@ -149,6 +216,10 @@ export function checkDraft(i: GuardInput): Flag[] {
   for (const u of urlsIn(draft)) {
     if (!okUrls.has(u) && !okHosts.has(host(u))) flags.push({ code: 'link', level: 'warn', text: `The link ${u.slice(0, 80)} did not come from the order or the store settings.` });
   }
+
+  // "it's on its way" while Shopify says it has not left yet
+  if (i.facts.order && /UNFULFILLED|ON_HOLD|SCHEDULED|IN_PROGRESS/i.test(i.facts.order.fulfillment) && !/\b(?:has|have)(?:n't| not)\b[^.]{0,20}\bship/i.test(draft) && /\b(?:has|have|was|were|already|been)\s+(?:\w+\s+)?(?:shipped|dispatched|delivered)\b|\border\b[^.!?\n]{0,40}\bon its way\b|\bout for delivery\b/i.test(draft))
+    flags.push({ code: 'shipping', level: 'warn', text: 'The reply says the order has shipped, but Shopify says it has not shipped yet. Check it.' });
 
   // 6. private details only for a verified order
   if (!i.facts.orderVerified) {
@@ -169,7 +240,7 @@ const ESCALATE: [RegExp, string][] = [
   [/\b(charge\s?back|dispute(?:d|s)?\b[^.\n]{0,30}\b(?:charge|payment|transaction|bank|card)|(?:charge|payment|transaction)\b[^.\n]{0,20}\bdispute|disput(?:e|ing) (?:this|it|the)|file a (?:claim|dispute))\b/i, 'Mentions a chargeback or dispute'],
   [/\b(?:my|the|with (?:my|the)|call(?:ing|ed)?|contact(?:ing|ed)?|report(?:ing|ed)? (?:this |it |you )?to)\s+(?:my\s+)?(?:bank|credit card company|card (?:company|issuer|provider)|credit union|paypal)\b/i, 'Mentions their bank'],
   [/\b(fraud(?:ulent)?|scam(?:mer|med|s)?|stolen|stole|theft|thie(?:f|ves)|unauthori[sz]ed|identity theft|rip(?:ped)?[- ]?off)\b/i, 'Says fraud or scam'],
-  [/\b(lawyer|attorney|legal action|lawsuit|sue|suing|small claims|court|better business bureau|\bbbb\b|attorney general|ftc\b|consumer protection|police|report you)\b/i, 'Mentions legal action'],
+  [/\b(lawyer|attorney|legal action|lawsuit|(?:will|to|gonna|could|can|'ll|i|and) sue|sue (?:you|your|this|them)|suing|small claims|(?:in|to|go to) court|court (?:case|action|date)|better business bureau|\bbbb\b|attorney general|ftc\b|consumer protection|police|report you)\b/i, 'Mentions legal action'],
   [/\b(injur(?:y|ed|ies)|hurt (?:me|my|him|her|them)|burn(?:ed|t)?\s+(?:me|my|him|her)|caught (?:on )?fire|electric shock|shocked me|allergic reaction|rash|hospital|emergency room|\ber\b visit|chok(?:ed|ing)|bleeding|unsafe|hazard|poison)\b/i, 'Mentions an injury or safety problem'],
   [/\b(i will (?:find|hurt|kill|destroy|ruin) you|you(?:'ll| will) (?:regret|pay for)|watch your back|i know where)\b/i, 'Contains a threat'],
 ];

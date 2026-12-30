@@ -71,6 +71,7 @@ export class FakeShopify {
     const body = JSON.parse(String(init.body ?? '{}'));
     const q: string = body.query ?? '';
     if (q.includes('shop {')) return json({ data: { shop: { name: 'Fake Store', myshopifyDomain: 'fake.myshopify.com' } } });
+    if (q.includes('order(id:$id)')) { const o = this.orders.find((x) => x.id === body.variables.id); return json({ data: { order: o ? { shippingAddress: o.shippingAddress } : null } }); }
     if (q.includes('orderUpdate')) { this.addressUpdates.push(body.variables.input); return json({ data: { orderUpdate: { order: { shippingAddress: body.variables.input.shippingAddress }, userErrors: [] } } }); }
     const search: string = body.variables?.q ?? '';
     let nodes: Any[] = [];

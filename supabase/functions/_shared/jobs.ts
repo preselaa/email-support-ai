@@ -5,6 +5,7 @@ import { draftFor, Wait, monthCost } from './draft.ts';
 import { event, alertOwner, errText } from './util.ts';
 import { AIError } from './ai.ts';
 import { pollConnection } from './ingest.ts';
+import { settleStale } from './actions.ts';
 
 const BACKOFF_MIN = [1, 5, 15, 60, 180];
 const WAIT_TEXT: Record<string, string> = { paused: 'Waiting: AI is paused', no_ai_key: 'Waiting: no AI key is set', ai_limit: 'Waiting: the monthly AI limit was reached' };
@@ -20,6 +21,30 @@ export async function wakeWaiting(d: Deps, storeId?: string) {
     await d.db.q(`update jobs set status = 'queued', wait_reason = null, run_after = now(), updated_at = now()
       where store_id = $1 and status = 'waiting' and (wait_reason = 'paused' or (wait_reason = 'no_ai_key' and $2) or (wait_reason = 'ai_limit' and $3))`, [s.id, hasKey, under]);
   }
+}
+
+export const WAIT_NOTE: Record<string, string> = { paused: 'The AI is paused. Press Resume and the reply will be written.', no_ai_key: 'No AI key is set yet. Add one on the Connect page and the reply will be written.', ai_limit: 'The monthly AI limit was reached. Raise it in Settings and the reply will be written.' };
+
+/** Writes the draft for one email right now (Paste mode, "New draft"). Its job is taken first, so the every-minute worker does not write it a second time. */
+export async function draftNow(d: Deps, m: { storeId: string; ticketId: string; messageId: string }, opts: { allowAuto?: boolean } = {}): Promise<{ drafted: boolean; note: string | null }> {
+  await d.db.q(`insert into jobs (store_id, kind, ticket_id, message_id, status, attempts, locked_until) values ($1, 'draft', $2, $3, 'running', 1, now() + interval '3 minutes')
+    on conflict (kind, message_id) do update set status = 'running', attempts = 1, locked_until = now() + interval '3 minutes', wait_reason = null, last_error = null, alerted = false, updated_at = now()`, [m.storeId, m.ticketId, m.messageId]);
+  const set = (status: string, reason: string | null, err: string | null) => d.db.q(`update jobs set status = $2, wait_reason = $3, last_error = $4, locked_until = null, run_after = now() + interval '1 minute', updated_at = now() where message_id = $1`, [m.messageId, status, reason, err]);
+  try {
+    const r = await draftFor(d, m.ticketId, m.messageId, opts);
+    await set('done', null, null);
+    return r.status === 'superseded' ? { drafted: false, note: 'This email was already answered, or a newer one came in. Nothing was written.' } : { drafted: true, note: null };
+  } catch (e) {
+    if (e instanceof Wait) { await set('waiting', e.reason, null); return { drafted: false, note: WAIT_NOTE[e.reason] }; }
+    await set('queued', null, errText(e));
+    return { drafted: false, note: `The reply could not be written right now (${errText(e)}). The email is saved, and it will be tried again.` };
+  }
+}
+
+/** Emails that got stuck go back in line (a new AI key was saved, or the owner pressed "Try all again"). */
+export async function retryStuck(d: Deps, storeId: string): Promise<number> {
+  const rows = await d.db.q<Any>(`update jobs set status = 'queued', attempts = 0, alerted = false, last_error = null, run_after = now(), updated_at = now() where store_id = $1 and status = 'stuck' returning ticket_id`, [storeId]);
+  return rows.length;
 }
 
 export async function runJobs(d: Deps, o: { storeId?: string; max?: number; budgetMs?: number } = {}): Promise<{ done: number; waiting: number; retry: number; stuck: number }> {
@@ -90,14 +115,21 @@ export async function tick(d: Deps, storeId?: string, budgetMs = 50_000) {
   return { inboxes, jobs };
 }
 
-/** Marks half-finished sends as "not sure", and deletes emails older than each store's keep-time (if one is set). */
+/** Marks half-finished sends and actions as "not sure", and deletes emails older than each store's keep-time (if one is set). */
 export async function cleanup(d: Deps) {
+  await settleStale(d);
   await d.db.q(`update outbox set status = 'unknown', error = 'The app stopped while sending. It is not known whether this went out.' where status = 'sending' and created_at < now() - interval '5 minutes'`);
   const stores = await d.db.q<Any>('select id, retention_days from stores where retention_days is not null and retention_days > 0');
   for (const s of stores) {
-    const old = await d.db.q<Any>(`select a.storage_path from attachments a join messages m on m.id = a.message_id join tickets t on t.id = m.ticket_id
-      where t.store_id = $1 and t.status in ('resolved','skipped') and t.updated_at < now() - ($2 || ' days')::interval and a.storage_path is not null limit 500`, [s.id, String(s.retention_days)]);
-    if (old.length) await d.files.remove(old.map((x) => x.storage_path)).catch(() => {});
-    await d.db.q(`delete from tickets where store_id = $1 and status in ('resolved','skipped') and updated_at < now() - ($2 || ' days')::interval`, [s.id, String(s.retention_days)]);
+    // never while something about the thread is still open: a to-do, a "not sure" refund, a "not sure" reply
+    const old = (await d.db.q<Any>(`select t.id from tickets t where t.store_id = $1 and t.status in ('resolved','skipped') and t.updated_at < now() - ($2 || ' days')::interval
+      and not exists (select 1 from actions a where a.ticket_id = t.id and a.status in ('todo','running','unknown')) and not exists (select 1 from outbox o where o.ticket_id = t.id and o.status in ('sending','unknown')) limit 200`, [s.id, String(s.retention_days)])).map((t) => t.id);
+    if (!old.length) continue;
+    const ids = JSON.stringify(old), pick = `select jsonb_array_elements_text($1::text::jsonb)::uuid`;
+    const files = await d.db.q<Any>(`select a.storage_path from attachments a join messages m on m.id = a.message_id where m.ticket_id in (${pick}) and a.storage_path is not null`, [ids]);
+    try { if (files.length) await d.files.remove(files.map((x) => x.storage_path)); } catch { continue; }      // photos first. If that fails, try both again next round
+    await d.db.q(`delete from tickets where id in (${pick})`, [ids]);
+    // and the name and address of customers with nothing left here
+    await d.db.q(`delete from customers c where c.store_id = $1 and not exists (select 1 from tickets t where t.customer_id = c.id) and not exists (select 1 from actions a where a.customer_id = c.id) and not exists (select 1 from playbook_examples p where p.customer_id = c.id)`, [s.id]);
   }
 }

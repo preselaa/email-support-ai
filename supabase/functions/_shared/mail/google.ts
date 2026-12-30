@@ -20,6 +20,9 @@ export async function googleExchange(f: typeof fetch, app: OAuthApp, redirectUri
   return { refreshToken: j.refresh_token, accessToken: j.access_token };
 }
 
+/** An error from before anything was handed over: the email certainly did not go out. */
+export const notSent = (msg: string) => Object.assign(new Error(msg), { notSent: true });
+
 export class GoogleMail implements MailPlug {
   private access: { token: string; exp: number } | null = null;
   private rotated: OAuthSecret | null = null;
@@ -30,8 +33,8 @@ export class GoogleMail implements MailPlug {
     const r = await this.f('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: this.app.clientId, client_secret: this.app.clientSecret, refresh_token: this.secret.refreshToken, grant_type: 'refresh_token' }) });
     const j: Any = await r.json().catch(() => ({}));
     if (!r.ok || !j.access_token) {
-      if (j.error === 'invalid_grant') throw new Error('Google sign-in has expired or was removed. Click Connect Gmail again. (If this happens every 7 days, the Google app is still in "Testing": see SETUP.md.)');
-      throw new Error(`Google sign-in refresh failed (${j.error ?? r.status}).`);
+      if (j.error === 'invalid_grant') throw notSent('Google sign-in has expired or was removed. Click Connect Gmail again. (If this happens every 7 days, the Google app is still in "Testing": see SETUP.md.)');
+      throw notSent(`Google sign-in refresh failed (${j.error ?? r.status}).`);
     }
     if (j.refresh_token && j.refresh_token !== this.secret.refreshToken) { this.secret = { refreshToken: j.refresh_token }; this.rotated = this.secret; }
     this.access = { token: j.access_token, exp: this.now().getTime() + (j.expires_in ?? 3600) * 1000 };
@@ -42,7 +45,7 @@ export class GoogleMail implements MailPlug {
   private async api(path: string, init: RequestInit = {}): Promise<{ status: number; json: Any }> {
     const r = await this.f(path.startsWith('http') ? path : API + path, { ...init, headers: { Authorization: `Bearer ${await this.token()}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) } });
     const j = await r.json().catch(() => null);
-    if (!r.ok && r.status !== 404) throw new Error(`Gmail ${r.status}: ${String(j?.error?.message ?? '').slice(0, 160)}`);
+    if (!r.ok && r.status !== 404) throw Object.assign(new Error(`Gmail ${r.status}: ${String(j?.error?.message ?? '').slice(0, 160)}`), { notSent: r.status < 500 });
     return { status: r.status, json: j };
   }
 
@@ -54,7 +57,7 @@ export class GoogleMail implements MailPlug {
 
   async startCursor(since: Date | null): Promise<Any> {
     const p = await this.profile();
-    return { historyId: p.historyId, backfill: since ? { after: Math.floor(since.getTime() / 1000), pageToken: null } : null };
+    return { historyId: p.historyId, at: (since ?? this.now()).toISOString(), backfill: since ? { after: Math.floor(since.getTime() / 1000), pageToken: null } : null };
   }
 
   private async getRaw(id: string): Promise<InEmail | null> {
@@ -73,20 +76,20 @@ export class GoogleMail implements MailPlug {
       const { json } = await this.api('/messages?' + q);
       ids = (json?.messages ?? []).map((m: Any) => m.id);
       more = !!json?.nextPageToken;
-      next = { historyId: cursor.historyId, backfill: more ? { after: cursor.backfill.after, pageToken: json.nextPageToken } : null };
+      next = { historyId: cursor.historyId, at: cursor.at, backfill: more ? { after: cursor.backfill.after, pageToken: json.nextPageToken } : null };
       if (!more) more = true;       // backfill finished: the next round reads anything that arrived meanwhile
     } else {
       const q = new URLSearchParams({ startHistoryId: String(cursor?.historyId ?? ''), historyTypes: 'messageAdded', labelId: 'INBOX', maxResults: String(limit) });
       if (cursor?.pageToken) q.set('pageToken', cursor.pageToken);
       const { status, json } = await this.api('/history?' + q);
       if (status === 404) {
-        // Google forgot this position (too old). Re-read the last two days; emails already saved are skipped by their id.
-        const p = await this.profile();
-        return { emails: [], cursor: { historyId: p.historyId, backfill: { after: Math.floor(this.now().getTime() / 1000) - 2 * 86400, pageToken: null } }, more: true };
+        // Google forgot this position (too old). Re-read since the last good check; emails already saved are skipped by their id.
+        const p = await this.profile(), from = cursor?.at ? Date.parse(cursor.at) - 3600_000 : this.now().getTime() - 2 * 86400_000;
+        return { emails: [], cursor: { historyId: p.historyId, at: cursor?.at, backfill: { after: Math.floor(from / 1000), pageToken: null } }, more: true };
       }
       ids = [...new Set<string>((json?.history ?? []).flatMap((h: Any) => (h.messagesAdded ?? []).map((x: Any) => x.message?.id)).filter(Boolean))];
       more = !!json?.nextPageToken;
-      next = more ? { historyId: cursor.historyId, pageToken: json.nextPageToken, backfill: null } : { historyId: String(json?.historyId ?? cursor.historyId), backfill: null };
+      next = more ? { historyId: cursor.historyId, at: cursor.at, pageToken: json.nextPageToken, backfill: null } : { historyId: String(json?.historyId ?? cursor.historyId), at: this.now().toISOString(), backfill: null };
     }
     const emails: InEmail[] = [];
     for (const id of ids) { const e = await this.getRaw(id); if (e) emails.push(e); }

@@ -3,7 +3,7 @@
 window.SUPPORT_DATA = (() => {
   const CATEGORIES = [
     { id: 'tracking', action: null,  name: 'Where is my order', icon: 'truck', color: '#3b82f6', mode: 'draft',
-      rule: 'Look up the order in Shopify and tracking in ParcelPanel. Give the status, carrier link and ETA. Delivery is 3–5 business days, ships within 24 hours.',
+      rule: 'Look up the order and tracking in Shopify. Give the status, carrier link and ETA. Delivery is 3–5 business days, ships within 24 hours.',
       example: 'Hi {first_name},\n\nGreat news, your order #{order} is on its way! It\'s currently {status} and should arrive by {eta}.\n\nTrack it here: {tracking_url}\n\nPresela Support' },
     { id: 'cancel_vip', action: 'Cancel VIP membership in Reign',  name: 'Cancel VIP', icon: 'crown', color: '#a855f7', mode: 'draft',
       rule: 'Cancel immediately in Reign. No retention offers. Confirm the cancel and say no more charges will happen. Never stall: a slow cancel becomes a chargeback.',

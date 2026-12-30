@@ -29,7 +29,7 @@ before(async () => {
   store = (await db.q(`select id from stores where slug = 'presela'`))[0].id;
   w = makeWorld(db, { OWNER_EMAIL: 'james@example.com' });
   const [u] = await db.q(`insert into auth.users (email) values ('james@example.com') returning id`);
-  w.users.set('james', { userId: u.id, email: 'james@example.com', aal: 'aal2' });
+  w.users.set('james', { userId: u.id, email: 'james@example.com', aal: 'aal2', emailConfirmed: true });
   await connectAll(w, store);
   w.shopify.add({ name: '#48213', email: 'dana@example.com', id: '48213' });
   const c = w.reign.addCustomer('dana@example.com'); const s = w.reign.addSub(c.id); w.reign.addOrder(c.id, { total: 3999, subscriptionId: s.id });
@@ -82,6 +82,9 @@ test('real Postgres: migrations, login, inbox reading, drafting, sending, action
   assert.equal((await admin({ action: 'set_paused', store_id: store, paused: false })).status, 200);
   const st = await admin({ action: 'status', store_id: store });
   assert.equal(st.status, 200); assert.equal(st.body.health.stuck_jobs, 0); assert.equal(st.body.people.length, 1);
+  const [practice] = await db.q('select refunds_30d, vip_cancels_30d from support_stats where store_id = $1', [store]);
+  assert.deepEqual([practice.refunds_30d, practice.vip_cancels_30d], [0, 0], 'made with a sandbox key: no real money, so not in the numbers');
+  await db.q(`update actions set detail = detail - 'sandbox'`);                       // the same actions, as if made with a live key
   const [stats] = await db.q('select * from support_stats where store_id = $1', [store]);
   assert.equal(stats.ai_approved_today >= 1, true); assert.equal(stats.refunds_30d, 1); assert.equal(stats.refund_cents_30d, 3999); assert.equal(stats.vip_cancels_30d, 1);
   assert.ok(Number(stats.ai_cost_today) > 0);
@@ -90,7 +93,7 @@ test('real Postgres: migrations, login, inbox reading, drafting, sending, action
 
   // the browser's view on the real server: a stranger sees nothing
   const [stranger] = await db.q(`insert into auth.users (email) values ('stranger@example.com') returning id`);
-  const seen = await sql.begin(async (tx: any) => { await tx.unsafe(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: stranger.id, aal: 'aal2' })}', true)`); await tx.unsafe('set local role authenticated'); return [...(await tx.unsafe('select * from tickets'))]; });
+  const seen = await sql.begin(async (tx: any) => { await tx.unsafe(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: stranger.id, aal: 'aal2', emailConfirmed: true })}', true)`); await tx.unsafe('set local role authenticated'); return [...(await tx.unsafe('select * from tickets'))]; });
   assert.equal(seen.length, 0);
 
   // delete one customer

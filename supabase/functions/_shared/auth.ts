@@ -51,19 +51,22 @@ export async function storeOfTicket(d: Deps, ticketId: string): Promise<string> 
 /** First login: turn invitations for this email into access. The very first owner is named by the OWNER_EMAIL secret. */
 export async function whoami(d: Deps, w: Who) {
   const c = requireLogin(w);
-  const email = c.email.toLowerCase();
-  const invites = await d.db.q<Any>('select * from invites where email = $1 and accepted_at is null', [email]);
+  const email = c.email.toLowerCase(), need = await mfaRequired(d);
+  // Access is handed out only to someone who proved the address is theirs AND entered the second code.
+  // Without this, anybody who signs up with the owner's address would become the owner.
+  const proven = c.emailConfirmed && (!need || c.aal === 'aal2');
+  const invites = proven ? await d.db.q<Any>('select * from invites where email = $1 and accepted_at is null', [email]) : [];
   for (const inv of invites) {
-    await d.db.q('insert into store_members (store_id, user_id, role) values ($1, $2, $3) on conflict (store_id, user_id) do nothing', [inv.store_id, c.userId, inv.role]);
+    // a new invitation can raise a helper to owner, but never quietly takes an owner's rights away
+    await d.db.q(`insert into store_members (store_id, user_id, role) values ($1, $2, $3) on conflict (store_id, user_id) do update set role = case when store_members.role = 'owner' then 'owner' else excluded.role end`, [inv.store_id, c.userId, inv.role]);
     await d.db.q('update invites set accepted_at = now() where id = $1', [inv.id]);
   }
   const owner = (d.env('OWNER_EMAIL') ?? '').trim().toLowerCase();
-  if (owner && email === owner) {
+  if (proven && owner && email === owner) {
     // the named owner owns every store that has no owner yet (first setup, or a store whose owner was removed)
     await d.db.q(`insert into store_members (store_id, user_id, role) select s.id, $1, 'owner' from stores s
       where not exists (select 1 from store_members m where m.store_id = s.id and m.role = 'owner') on conflict (store_id, user_id) do update set role = 'owner'`, [c.userId]);
   }
   const stores = await d.db.q<Any>('select store_id, role from store_members where user_id = $1', [c.userId]);
-  const need = await mfaRequired(d);
-  return { ok: true, email, user_id: c.userId, mfa_required: need, mfa_ok: !need || c.aal === 'aal2', stores, can_create_store: (owner && email === owner) || stores.some((s) => s.role === 'owner') };
+  return { ok: true, email, user_id: c.userId, email_confirmed: c.emailConfirmed, mfa_required: need, mfa_ok: !need || c.aal === 'aal2', stores, can_create_store: (proven && !!owner && email === owner) || stores.some((s) => s.role === 'owner') };
 }

@@ -77,7 +77,10 @@ export class Shopify {
   }
 
   async updateAddress(orderGid: string, a: { address1: string; address2?: string; city: string; provinceCode: string; zip: string; countryCode?: string }) {
-    const d = await this.gql(`mutation($input:OrderInput!){ orderUpdate(input:$input){ order{ shippingAddress{ address1 city zip } } userErrors{message} } }`, { input: { id: orderGid, shippingAddress: { ...a, countryCode: a.countryCode ?? 'US' } } });
+    // Read who and which country it ships to first, and send that along: only the street part is meant to change.
+    const now = (await this.gql(`query($id:ID!){ order(id:$id){ shippingAddress{ firstName lastName company phone countryCodeV2 } } }`, { id: orderGid })).order?.shippingAddress ?? {};
+    const keep = Object.fromEntries(['firstName', 'lastName', 'company', 'phone'].filter((k) => now[k]).map((k) => [k, now[k]]));
+    const d = await this.gql(`mutation($input:OrderInput!){ orderUpdate(input:$input){ order{ shippingAddress{ address1 city zip } } userErrors{message} } }`, { input: { id: orderGid, shippingAddress: { ...keep, ...a, countryCode: a.countryCode ?? now.countryCodeV2 ?? 'US' } } });
     if (d.orderUpdate.userErrors.length) throw new Error(d.orderUpdate.userErrors[0].message);
     return d.orderUpdate.order?.shippingAddress ?? null;
   }
