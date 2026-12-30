@@ -57,6 +57,7 @@ export type OutMail = {
   messageId: string;                  // we choose it, so the customer's reply threads back
   inReplyTo?: string | null;
   references?: string[];
+  providerThreadId?: string | null;    // Gmail keeps replies together with this
 };
 
 export type FetchResult = { emails: InEmail[]; cursor: Any; more: boolean };

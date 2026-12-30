@@ -4,8 +4,8 @@
   "type": "module",
   "description": "Presela Support AI: tests and the optional mail worker. The dashboard itself needs no build step.",
   "scripts": {
-    "test": "node --test --test-concurrency=1 tests/",
-    "worker": "node worker/run.ts"
+    "test": "node --experimental-transform-types --no-warnings --test --test-concurrency=1 tests/*.test.ts",
+    "worker": "node --experimental-transform-types --no-warnings worker/run.ts"
   },
   "dependencies": {
     "imapflow": "^1.0.171",
