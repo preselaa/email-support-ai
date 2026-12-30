@@ -168,3 +168,19 @@ test('bug list "Smaller": no password in the schedule, no made-up "Phase 1" or P
   const cron = f('supabase/cron.sql'); assert.match(cron.slice(cron.indexOf('cron.schedule(')), /vault\.decrypted_secrets/); assert.doesNotMatch(cron.slice(cron.indexOf('cron.schedule(')), /YOUR-WORKER-SECRET|x-setup-token/);
   for (const p of ['index.html', 'js/app.js', 'js/data.js', 'js/demo.js']) assert.doesNotMatch(f(p), /ParcelPanel|Phase 1|escalate_phone/i, p);
 });
+test('running the first database file again by mistake (or by an automatic deploy) opens nothing and breaks nothing', async () => {
+  const d = await makeDb(), s = await presela(d), stranger = await addUser(d, 'stranger2@example.com');
+  await d.q(`insert into customers (store_id, email) values ($1, 'dana@example.com')`, [s]);
+  const file = (n: string) => readFileSync(new URL('../supabase/migrations/' + n, import.meta.url), 'utf8').replace(/create extension if not exists pgcrypto;/g, '');
+  await d.pg.exec(file('001_init.sql'));
+  assert.equal((await d.asUser(stranger, (x) => x.q('select * from customers'))).length, 0, 'a stranger still sees nothing, even before 002 runs again');
+  await assert.rejects(d.asUser(stranger, (x) => x.q(`update customers set name = 'x'`)), /permission denied/);
+  assert.equal((await d.q('select ai_approved_today from support_stats where store_id = $1', [s])).length, 1, 'the numbers still work');
+  await d.pg.exec(file('002_safe_launch.sql'));
+  assert.equal((await d.q('select 1 from pg_policies where policyname = $1', ['team_all'])).length, 0); await d.close();
+});
+test('bug 17: no made-up numbers on the live screens (no rating, no busy hours, no "+12%"), and every number comes from the database', () => {
+  const f = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+  for (const p of ['js/app.js', 'js/backend.js', 'index.html']) { assert.doesNotMatch(f(p), /Math\.random|CSAT|\b4\.7\b|\+\s?\d+(?:\.\d+)?%|busiest|busy hours/i, p); assert.doesNotMatch(f(p).replace(/window\.DemoBackend/g, ''), /SUPPORT_DATA/, p); }
+  const old = "kpi('CSAT', '4.7/5', 'smile', '#22c55e', '+12%')"; assert.match(old, /CSAT|\+\s?\d+%/, 'the check does catch the old kind');
+});

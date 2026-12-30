@@ -13,8 +13,8 @@ export type ImapSecret = { password: string };
 
 // Server names for the big providers, so nobody has to look them up. Sending uses port 465 (Supabase blocks 25 and 587).
 export const PRESETS: Record<string, { label: string; imapHost: string; smtpHost: string; smtpPort?: number; help: string; note?: string }> = {
-  yahoo: { label: 'Yahoo Mail', imapHost: 'imap.mail.yahoo.com', smtpHost: 'smtp.mail.yahoo.com', help: 'Yahoo → Account security → Generate app password' },
-  aol: { label: 'AOL Mail', imapHost: 'imap.aol.com', smtpHost: 'smtp.aol.com', help: 'AOL → Account security → Generate app password' },
+  yahoo: { label: 'Yahoo Mail', imapHost: 'imap.mail.yahoo.com', smtpHost: 'smtp.mail.yahoo.com', help: 'Yahoo → Account security → External connections → Create app password' },
+  aol: { label: 'AOL Mail', imapHost: 'imap.aol.com', smtpHost: 'smtp.aol.com', help: 'AOL → Account security → External connections → Create app password' },
   gmail_app: { label: 'Gmail (app password)', imapHost: 'imap.gmail.com', smtpHost: 'smtp.gmail.com', help: 'Google Account → Security → 2-Step Verification → App passwords' },
   zoho: { label: 'Zoho Mail', imapHost: 'imap.zoho.com', smtpHost: 'smtp.zoho.com', help: 'Zoho → My Account → Security → App passwords. IMAP must be switched on in Zoho Mail settings' },
   fastmail: { label: 'Fastmail', imapHost: 'imap.fastmail.com', smtpHost: 'smtp.fastmail.com', help: 'Fastmail → Settings → Privacy & Security → App passwords' },

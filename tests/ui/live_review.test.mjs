@@ -103,8 +103,9 @@ test('an old invitation or reset link says so instead of just showing the login'
 });
 test('the checklist is not "green" with a practice Reign key, or with a key that stopped working', async () => {
   const status = (mode) => ({ ok: true, role: 'owner', has: { shopify: true, reign: true, reign_meta: { mode }, ai: true }, connections: [{ id: 'k', provider: 'imap', email: 'a@b.co', status: 'active', start_at: new Date().toISOString() }], health: { stuck_jobs: 0, unsure_sends: 0, unsure_actions: 0, mail_errors: 0, last_mail_check: new Date().toISOString() }, people: [], invites: [], presets: {}, encryption_ready: true });
-  const see = async (o) => { const s = await open({ view: 'checklist', ...o }); await s.page.waitForFunction(() => /left before going live|Everything is green/.test(document.querySelector('#checklist').innerText)); const t = await s.page.locator('#checklist').innerText(); await s.close(); return t; };
+  const see = async (o) => { const s = await open({ view: 'checklist', ...o }); await s.page.waitForFunction(() => /left before going live|Everything is green|Ready for Paste/.test(document.querySelector('#checklist').innerText)); const t = await s.page.locator('#checklist').innerText(); await s.close(); return t; };
   assert.match(await see({}), /Everything is green/);
+  const paste = await see({ fn: (b) => (b.action === 'status' ? { ...status('live'), connections: [] } : null) }); assert.match(paste, /Ready for Paste an Email/); assert.doesNotMatch(paste, /Everything is green/);
   assert.match(await see({ fn: (b) => (b.action === 'status' ? status('test') : null) }), /1 thing left before going live/);
   const broken = await see({ fn: (b) => (b.action === 'test' ? { ok: true, results: [{ service: 'shopify', ok: false, detail: 'Shopify would not give a token (401).' }] } : null) });
   assert.match(broken, /1 thing left/); assert.match(broken, /would not give a token/);

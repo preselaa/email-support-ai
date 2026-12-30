@@ -40,6 +40,21 @@ Reign's advice for refunds: wait at least five minutes before reading the order,
 
 What the app does: marks the action **"Not sure"**, never retries by itself, and shows it under Needs You. The **Check** button reads the order (or membership) again. **Try again** reuses the same Idempotency-Key and is only offered inside 23 hours, while Reign still remembers the key.
 
+## Refund answers, and what the app shows
+
+| Reign says | What it means | The app shows |
+|---|---|---|
+| `refunded` | The money went back | Done, after reading the order again |
+| `voided` | A same-day refund. Reign puts it under `voidedAmount`, not `refundedAmount` | Done. The app counts both amounts |
+| `pending` | Reign took the refund, but the money has not settled. It can take up to 14 days, and Reign refuses another refund until then | "Not sure", with a note to check later. Not done |
+| nothing clear | We cannot know | "Not sure" |
+
+## Finding a customer
+
+`email` is a "contains" search with up to 500 results a page. A short address can match many others, so the app keeps paging until it finds the exact one. If it still cannot be sure after 10 pages, it says so instead of "no customer".
+
+Membership states that still charge: `active`, `paused`, `salvage` (the last charge failed and is being tried again). The app shows no Cancel button for `canceled`, `never_enrolled` or `never_approved`.
+
 ## Limits
 
 - Keys with `refunds` but not `write` have daily refund count and amount limits. Over the limit Reign answers `REFUND_CAP_EXCEEDED` (429). The app shows it as "try tomorrow or refund inside Reign".

@@ -211,16 +211,24 @@ create table if not exists profiles (
   role text not null default 'agent' check (role in ('owner','agent')),
   created_at timestamptz not null default now()
 );
+-- Everything marked "first time only" is skipped once 002_safe_launch.sql has run, because 002 replaces it with something safer.
+-- So this file can be run again by mistake (or by an automatic deploy) without opening anything.
+do $first$ begin if to_regclass('public.store_members') is null then      -- first time only
+  execute $x$
 create or replace function handle_new_user() returns trigger language plpgsql security definer set search_path = public as $$
 begin insert into profiles (id, email) values (new.id, new.email) on conflict do nothing; return new; end $$;
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users for each row execute function handle_new_user();
+  $x$;
+end if; end $first$;
 
 create or replace function touch_updated_at() returns trigger language plpgsql as $$ begin new.updated_at = now(); return new; end $$;
 drop trigger if exists tickets_touch on tickets;
 create trigger tickets_touch before update on tickets for each row execute function touch_updated_at();
 
 -- ===== Stats (real numbers, plain math, no AI), one row per store =====
+do $first$ begin if to_regclass('public.store_members') is null then      -- first time only
+  execute $x$
 create or replace view support_stats with (security_invoker = true) as
 select s.id as store_id,
   td.emails_today, td.resolved_today, td.customers_today, td.avg_response_sec,
@@ -255,11 +263,14 @@ cross join lateral generate_series((now() at time zone s.timezone)::date - 13, (
 left join messages m on m.store_id = s.id and m.direction = 'out' and (m.created_at at time zone s.timezone)::date = d::date
 group by s.id, d
 order by s.id, d;
+  $x$;
+end if; end $first$;
 
 -- ===== Security =====
 -- Logged-in team members can do everything (later we can limit people to certain stores).
 -- The edge functions use the service role key and bypass RLS.
 do $$ declare t text; begin
+  if to_regclass('public.store_members') is not null then return; end if;      -- first time only
   foreach t in array array['stores','playbook_templates','playbook','playbook_examples','customers','tickets','messages','actions','events','profiles'] loop
     execute format('alter table %I enable row level security', t);
     execute format('drop policy if exists team_all on %I', t);

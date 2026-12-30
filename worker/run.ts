@@ -1,7 +1,9 @@
-// OPTIONAL separate worker. Only needed if Supabase's edge functions cannot hold an IMAP connection for your provider,
-// or for iCloud (which only sends on port 587, a port Supabase blocks). It runs the SAME code as the process-inbox function.
+// OPTIONAL separate worker. Only needed if an inbox CONNECTS fine but the every-minute reading keeps timing out on Supabase.
+// It runs the SAME code as the process-inbox function, and can run next to it: they share locks, so nothing is read or answered twice.
+// It does not help with iCloud: replies you approve are sent by Supabase, which blocks the port iCloud needs.
 // Run it on any always-on machine:   npm install && npm run worker
-// It needs these in the environment: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL, KEYS_ENCRYPTION_KEY (same values as the functions).
+// It needs these in the environment: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (the secret key), SUPABASE_DB_URL, KEYS_ENCRYPTION_KEY.
+// Plus every other secret the functions have (Google, Microsoft, shared AI key). Without them those inboxes would show an error.
 import postgres from 'postgres';
 import type { Deps } from '../supabase/functions/_shared/types.ts';
 import { pgDb, supabaseFiles } from '../supabase/functions/_shared/pg.ts';

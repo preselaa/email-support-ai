@@ -117,7 +117,7 @@ window.DemoBackend = (() => {
     switch (p.action) {
       case 'status': return { ok: true, role: 'owner', has: { shopify: true, reign: true, reign_meta: { mode: 'test' }, ai: true, ai_shared: false }, connections: [{ id: 'demo-conn', provider: 'imap', email: store.support_email, status: 'active', last_ok_at: new Date().toISOString(), last_error: null, start_at: new Date().toISOString(), config: {} }], health: (await B.load()).health,
         people: [{ user_id: 'u1', role: 'owner', email: 'demo@demo-store.example' }], invites: [], sign_in_ready: { google: false, microsoft: false }, encryption_ready: true,
-        presets: { yahoo: { label: 'Yahoo Mail', help: 'Yahoo → Account security → Generate app password' }, aol: { label: 'AOL Mail', help: 'AOL → Account security → Generate app password' }, gmail_app: { label: 'Gmail (app password)', help: 'Google Account → Security → App passwords' }, zoho: { label: 'Zoho Mail', help: 'Zoho → Security → App passwords' } } };
+        presets: { yahoo: { label: 'Yahoo Mail', help: 'Yahoo → Account security → External connections → Create app password' }, aol: { label: 'AOL Mail', help: 'AOL → Account security → External connections → Create app password' }, gmail_app: { label: 'Gmail (app password)', help: 'Google Account → Security → App passwords' }, zoho: { label: 'Zoho Mail', help: 'Zoho → Security → App passwords' } } };
       case 'set_paused': store.paused = !!p.paused; return { ok: true };
       case 'save_settings': Object.assign(store, p.settings); return { ok: true, store };
       case 'save_playbook': { const it = p.item; let row = playbook.find((x) => x.id === it.id);
