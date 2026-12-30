@@ -230,8 +230,10 @@ alter table actions add column if not exists provider_ref text;         -- the p
 alter table actions add column if not exists note text;
 alter table actions add column if not exists confirmed_at timestamptz;
 alter table actions add column if not exists updated_at timestamptz not null default now();
-create unique index if not exists actions_one_live_per_target on actions (store_id, target_key)
-  where target_key is not null and status in ('todo','running','done','done_manual','unknown');
+-- one action in progress per order or membership: a second click finds the first one instead of starting another
+drop index if exists actions_one_live_per_target;
+create unique index actions_one_live_per_target on actions (store_id, target_key)
+  where target_key is not null and status in ('todo','running','unknown');
 
 create table if not exists action_log (
   id uuid primary key default gen_random_uuid(),
