@@ -34,8 +34,9 @@ Setting up a brand-new Supabase project instead? Do every step.
 3. Open [supabase/migrations/001_init.sql](supabase/migrations/001_init.sql) here on GitHub. Click the copy button. Paste it in Supabase and click **Run**.
 4. Do the same with [supabase/migrations/002_safe_launch.sql](supabase/migrations/002_safe_launch.sql).
 5. Do the same with [supabase/migrations/003_settings_in_database.sql](supabase/migrations/003_settings_in_database.sql).
+6. Do the same with [supabase/migrations/004_security_fixes.sql](supabase/migrations/004_security_fixes.sql).
 
-All three files are safe to run twice. The second one shuts the old "no login" test mode. The third one makes the app's two secret passwords inside the database and locks them in Supabase's **Vault**. Nobody types them and nobody sees them.
+All four files are safe to run twice. If you ever run the first or second one again, run the fourth one again after it. The second one shuts the old "no login" test mode. The third one makes the app's two secret passwords inside the database and locks them in Supabase's **Vault**. Nobody types them and nobody sees them. The fourth one lets you open your store after login, and clears the warnings from Supabase's own security check.
 
 ## Step 2. Your login
 
@@ -238,6 +239,7 @@ It can run next to the schedule from step 5. Nothing gets answered twice. If an 
 |---|---|
 | "No access yet" | The email in step 3 must be exactly your login email, and the user must be confirmed (step 2) |
 | "NetworkError" when you open the app | The Supabase project is asleep. Open supabase.com, open the project, click **Restore**, wait a few minutes |
+| "permission denied for table stores" | Run the fourth file in step 1. (Already done for Presela.) Still there? You see an old copy of the page: hold Shift and press reload |
 | "KEYS_ENCRYPTION_KEY is missing" | Run the third file in step 1 |
 | "Email check is running" is not green | Do the check at the end of step 5 |
 | "Not sure it went through" | Press **Check**. Never do it again by hand first |

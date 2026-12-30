@@ -15,7 +15,13 @@ do $$ begin create role authenticated nologin; exception when duplicate_object t
 do $$ begin create role service_role nologin bypassrls; exception when duplicate_object then null; end $$;
 grant usage on schema public, auth to anon, authenticated, service_role;
 grant execute on function auth.jwt(), auth.uid() to anon, authenticated;
-alter default privileges in schema public grant all on tables to anon, authenticated, service_role;   -- what Supabase does by default
+-- What new Supabase projects do (checked on the live project, Dec 30, 2026): logged-in people can NOT read a new table by default.
+-- Every table the page reads needs its own "grant select". (Older projects granted everything. See OLD_DEFAULTS.)
+alter default privileges in schema public grant truncate, references, trigger on tables to anon, authenticated, service_role;
+`;
+/** Projects made before Supabase changed this: everything is open by default, so the upgrade has to close it. */
+export const OLD_DEFAULTS = `
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
 `;
 
@@ -25,9 +31,9 @@ function wrap(pg: { query: PGlite['query'] }): Pick<Db, 'q'> {
   return { q: async (sql, params = []) => (await pg.query(sql, params as unknown[])).rows as never[] };
 }
 
-export async function makeDb(opts: { migrations?: string[] } = {}): Promise<TestDb> {
+export async function makeDb(opts: { migrations?: string[]; oldDefaults?: boolean } = {}): Promise<TestDb> {
   const pg = new PGlite();
-  await pg.exec(SUPABASE_STUBS);
+  await pg.exec(SUPABASE_STUBS + (opts.oldDefaults ? OLD_DEFAULTS : ''));
   const dir = new URL('../../supabase/migrations/', import.meta.url);
   const files = opts.migrations ?? readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
   for (const f of files) {
