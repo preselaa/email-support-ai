@@ -41,6 +41,7 @@ const text = (page, sel) => page.locator(sel).first().innerText();
 test('bug 6: a bad sender name, subject, email body or feed line cannot run code anywhere in the dashboard', async () => {
   const s = await open('desktop', { prepare: () => {
     const B = window.App.B;
+    B._inject({ status: 'escalated', category: 'chargeback', customer: { name: 'Urgent Person', first: 'Urgent', email: 'urgent@example.com', color: '#3b82f6' } });      // an urgent email always sits above the bad one
     B._inject({ subject: '<script>window.__xss = "subject"</script><img src=x onerror="window.__xss=\'subject-img\'">', body: '<img src=x onerror="window.__xss=\'body\'"><svg onload="window.__xss=\'svg\'">', status: 'pending',
       customer: { name: '"><img src=x onerror="window.__xss=\'name\'">', first: '<b onmouseover=alert(1)>x</b>', email: 'x"onmouseover="window.__xss=1"@evil.example', color: 'red;background:url(javascript:window.__xss=2)' },
       reply: '</textarea><script>window.__xss = "draft"</script>', product: '<img src=x onerror="window.__xss=\'product\'">', thread: [{ from: 'customer', text: '<img src=x onerror="window.__xss=\'thread\'">', time: new Date() }] });
@@ -48,14 +49,15 @@ test('bug 6: a bad sender name, subject, email body or feed line cannot run code
   } });
   for (const v of ['needs', 'inbox', 'live', 'customers', 'dashboard', 'analytics']) {
     await s.go(v);
-    if (v === 'inbox') { await s.page.locator('#ticketList .ticket').first().click(); await s.page.waitForTimeout(300); }
-    if (v === 'customers') { await s.page.locator('#customerList .ticket').first().click(); await s.page.waitForTimeout(200); }
+    if (v === 'inbox') { await s.page.locator('#ticketList .ticket', { hasText: '<script>' }).first().click(); await s.page.waitForTimeout(300); }
+    if (v === 'customers') { await s.page.locator('#customerList .ticket', { hasText: '<img src=x' }).first().click(); await s.page.waitForTimeout(200); }
     assert.equal(await s.page.evaluate(() => window.__xss), undefined, `code ran on the ${v} screen`);
     assert.equal(await s.page.locator('img[src="x"], svg[onload], script:not([src])').count(), 0, `a tag from an email became real on the ${v} screen`);
   }
   await s.go('needs');
-  assert.match(await text(s.page, '#needsList .approval b'), /<img src=x onerror/, 'the name is shown as plain text instead');
-  assert.equal(await s.page.locator('#needsList .approval .reply-edit').first().inputValue(), '</textarea><script>window.__xss = "draft"</script>');
+  const bad = s.page.locator('#needsList .approval', { hasText: '<img src=x onerror' }).first();          // found by its text: urgent emails can sit above it
+  assert.match(await bad.locator('b').first().innerText(), /<img src=x onerror/, 'the name is shown as plain text instead');
+  assert.equal(await bad.locator('.reply-edit').inputValue(), '</textarea><script>window.__xss = "draft"</script>');
   assert.deepEqual(s.errors, []);
   await s.close();
 });
@@ -129,7 +131,7 @@ test('phone: approving a draft takes two taps', async () => {
 });
 
 test('shortcuts: J and K move, E edits, S skips, A approves (twice)', async () => {
-  const s = await open('desktop', { prepare: () => { const B = window.App.B; for (const n of ['Third', 'Second', 'First']) B._inject({ status: 'pending', category: 'product_q', reply: 'Hi,\n\nYes.\n\nDemo Store Support', customer: { name: n + ' Person', first: n, email: n.toLowerCase() + '@example.com', color: '#3b82f6' } }); } });
+  const s = await open('desktop', { prepare: () => { const B = window.App.B; B._empty(); for (const n of ['Third', 'Second', 'First']) B._inject({ status: 'pending', category: 'product_q', reply: 'Hi,\n\nYes.\n\nDemo Store Support', customer: { name: n + ' Person', first: n, email: n.toLowerCase() + '@example.com', color: '#3b82f6' } }); } });
   const focused = () => s.page.locator('#needsList .approval.focus b').first().innerText();
   assert.equal(await focused(), 'First Person');
   await s.page.keyboard.press('j'); assert.equal(await focused(), 'Second Person');
