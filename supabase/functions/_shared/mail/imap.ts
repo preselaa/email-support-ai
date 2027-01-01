@@ -59,10 +59,25 @@ const plain = (e: Any, what: string): Error => {
   return new Error(`${what}: ${msg.slice(0, 200)}`);
 };
 
+/** Mail servers (and the platform this runs on) sometimes drop a connection. Reading changes nothing, so it is safe to try again. Sending is never retried here. */
+export async function retryRead<T>(run: () => Promise<T>, waitMs = 700): Promise<T> {
+  for (let i = 1; ; i++) {
+    try { return await run(); } catch (e: Any) {
+      const dropped = !e?.authenticationFailed && /ECONNRESET|EPIPE|ETIMEDOUT|socket|connection (not available|closed)|unexpected close/i.test(`${e?.code ?? ''} ${e?.message ?? ''}`);
+      if (!dropped || i >= 3) throw e;
+      await new Promise((r) => setTimeout(r, waitMs * i));
+    }
+  }
+}
+
 export class ImapSmtp implements MailPlug {
   constructor(private cfg: ImapConfig, private secret: ImapSecret) {}
 
   private async withInbox<T>(fn: (c: Any) => Promise<T>): Promise<T> {
+    try { return await retryRead(() => this.openInbox(fn)); } catch (e) { throw friendly(e, 'Reading mail'); }
+  }
+
+  private async openInbox<T>(fn: (c: Any) => Promise<T>): Promise<T> {
     const { ImapFlow } = await import('imapflow');
     const c: Any = new ImapFlow({
       host: this.cfg.imapHost, port: this.cfg.imapPort, secure: this.cfg.imapSecure ?? true, auth: { user: this.cfg.user, pass: this.secret.password },
@@ -70,12 +85,11 @@ export class ImapSmtp implements MailPlug {
       ...(this.cfg.allowSelfSigned ? { tls: { rejectUnauthorized: false } } : {}),
     });
     c.on('error', () => {});
-    try { await c.connect(); } catch (e) { throw friendly(e, 'Reading mail'); }
     try {
+      await c.connect();
       await c.mailboxOpen('INBOX', { readOnly: true });      // read-only: nothing can be changed, even by mistake
       return await fn(c);
-    } catch (e) { throw friendly(e, 'Reading mail'); }
-    finally { await c.logout().catch(() => c.close?.()); }
+    } finally { await c.logout().catch(() => c.close?.()); }
   }
 
   private async smtp(): Promise<Any> {
