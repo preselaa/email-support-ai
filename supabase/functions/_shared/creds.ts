@@ -6,7 +6,7 @@ export type Creds = {
   store: Any;
   shopify: { domain: string; clientId: string; clientSecret: string; adminToken: string };
   aiKey: string;
-  reign: { key: string; mode: 'live' | 'test' | '' };
+  reign: { key: string; scopes?: string[] | null; mode: 'live' | 'test' | '' };
 };
 
 const master = (d: Deps) => d.env('KEYS_ENCRYPTION_KEY') ?? '';
@@ -46,7 +46,7 @@ export async function loadCreds(d: Deps, storeId: string): Promise<Creds> {
     store,
     shopify: { domain: store.shopify_domain ?? '', clientId: sh?.clientId ?? '', clientSecret: sh?.clientSecret ?? '', adminToken: sh?.adminToken ?? '' },
     aiKey: ai?.key || d.env('ANTHROPIC_API_KEY') || '',
-    reign: { key: reignKey, mode: reignKey.startsWith('reign_test_') ? 'test' : reignKey ? 'live' : '' },
+    reign: { key: reignKey, scopes: (rows.find((x) => x.service === 'reign')?.meta?.scopes ?? null) as string[] | null, mode: reignKey.startsWith('reign_test_') ? 'test' : reignKey ? 'live' : '' },
   };
 }
 
