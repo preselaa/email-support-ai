@@ -27,9 +27,12 @@
     checklist: ['Setup checklist', 'What is connected and what is left.'], connect: ['Connect', 'Inbox, Shopify, Reign and AI.'], playbook: ['Playbook', 'The rules the AI follows.'], automations: ['Auto-send', 'What may send on its own.'],
     health: ['Health', 'Is everything running?'], settings: ['Settings', 'Limits, people and alerts.'],
   };
+  // which screen and email were open, for this tab only, so a refresh lands on the same place
+  const remember = (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* not kept */ } };
+  const recall = (k) => { try { return sessionStorage.getItem(k) || ''; } catch { return ''; } };
   function go(view) {
     if (!TITLES[view]) view = 'needs';
-    S.view = view;
+    S.view = view; remember('psa_view', view);
     $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
     $('#viewTitle').textContent = TITLES[view][0]; $('#viewSub').textContent = TITLES[view][1];
@@ -92,7 +95,7 @@
     const draw = { needs: renderNeeds, inbox: () => renderInbox(true), customers: renderCustomers, dashboard: renderDashboard }[S.view];
     updateBadges();
     if (!draw || !S.data || listSig() === S.shown) return;
-    if ($('.modal-overlay') || $('.armed') || document.activeElement?.matches('select')) { showTimer = setTimeout(autoShow, 2000); return; }      // never pull a button or a box out from under a tap
+    if ($('.modal-overlay') || $('.armed')) { showTimer = setTimeout(autoShow, 2000); return; }      // never pull a button or a box out from under a tap
     keepTyping(draw); S.shown = listSig(); icons();
   }
   function keepTyping(draw) {
@@ -355,7 +358,7 @@
     const t = pool.find((x) => x.id === S.sel);
     // on a self-refresh the open thread is left alone unless it changed
     if (keep !== true || threadSig(t) !== S.detailSig) showDetail($('#ticketDetail'), t, renderInbox);
-    S.detailSig = threadSig(t); S.shown = listSig();
+    S.detailSig = threadSig(t); S.shown = listSig(); remember('psa_sel', S.sel || '');
     icons();
   }
 
@@ -500,7 +503,16 @@
     checking = false;
   }
   setInterval(check, 10000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { ticks = 6; check(); } });
+  // While the page is open it also asks the server to look in the inbox every 20 seconds (the server alone looks once a minute).
+  let scanning = false;
+  async function scan() {
+    if (demo || document.hidden || !S.store || !S.data || scanning) return;
+    scanning = true;
+    try { await B.checkNow(S.store.id); await check(); } catch { /* the every-minute check on the server still runs */ }
+    scanning = false;
+  }
+  setInterval(scan, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { ticks = 6; check(); scan(); } });
   window.App.check = check;
 
   // ---------------- Customers ----------------
@@ -814,8 +826,8 @@
     $('#app').hidden = false; $('#demoBar').hidden = !demo; document.body.classList.toggle('is-demo', demo);
     $('#signOut').hidden = demo; $('#signOut').onclick = () => window.Auth.signOut().then(() => location.reload());
     renderSwitcher();
-    const first = (location.hash.match(/^#([a-z]+)/) || [])[1];
-    await loadStore(); go(TITLES[first] ? first : 'needs');
+    const first = (location.hash.match(/^#([a-z]+)/) || [])[1] || recall('psa_view'), was = recall('psa_sel');
+    await loadStore(); S.sel = S.tickets.some((t) => t.id === was) ? was : null; go(TITLES[first] ? first : 'needs');
     if (!demo) loadStatus().then((st) => { const left = toDo(checks(st)); $('#navChecklist').hidden = !left; $('#navChecklist').textContent = left; }).catch(() => {});
   }
   $('#exitDemo').onclick = () => { sessionStorage.removeItem('psa_demo'); location.reload(); };

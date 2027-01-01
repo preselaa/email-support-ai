@@ -86,4 +86,6 @@ Every change below was made on the live project one at a time. After each one, a
 - "Needs reply" means the customer wrote last and the thread was not skipped. "Replied" means we wrote last.
 - After a reply, a person can send more messages. Each one is keyed to the message it follows, so a double click sends once.
 - An extra message skips the "refund or cancel first" lock (that was decided on the first reply), but it still cannot claim a refund or cancel that has no proof. It changes no stats and teaches nothing.
+- While the page is open and visible, it asks the server to check the inbox every 20 seconds, then redraws only what changed.
+- A refresh returns to the same screen and email (kept for that browser tab only).
 - Tapping a Live Feed line opens its email, or the screen that fixes the problem.
