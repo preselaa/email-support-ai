@@ -78,6 +78,7 @@ test('real path: password, then the second code, then the owner sees their store
   await page.waitForFunction(() => /code was not right/.test(document.querySelector('#authMsg').textContent));
   await page.fill('#authCode', '123456'); await page.click('#authSubmit');
   await page.waitForSelector('#needsList .approval');
+  assert.match(await page.locator('#aiCost').innerText(), /AI today: \$\d+\.\d\d\s+This month: \$\d+\.\d\d/);
   // new mail appears without touching anything, and a refresh stays on the same screen and email
   await page.click('#menuBtn'); await page.click('[data-view="inbox"]'); await page.click('#ticketList .ticket');
   arrive.on = true;

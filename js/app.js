@@ -113,6 +113,8 @@
     return { urgent, drafts, todos, stuck, total: urgent.length + drafts.length + todos + stuck };
   }
   function updateBadges() {
+    const st = S.data?.stats, money = (v) => '$' + Number(v || 0).toFixed(2), limit = Number(S.store?.ai_monthly_limit_usd || 0);
+    $('#aiCost').hidden = !st; if (st) $('#aiCost').innerHTML = `AI today: <b>${money(st.ai_cost_today)}</b><br>This month: <b>${money(st.ai_cost_month)}</b>${limit ? ' of ' + money(limit) : ''}`;
     const n = needsCounts(); $('#navNeeds').textContent = n.total; $('#navNeeds').className = 'badge ' + (n.urgent.length ? 'danger' : n.total ? 'warn' : '');
     const h = S.data?.health; const bad = h ? h.mail_errors + h.stuck_jobs + h.unsure_sends + h.unsure_actions : 0; $('#navHealth').hidden = !bad; $('#navHealth').textContent = bad;
   }
