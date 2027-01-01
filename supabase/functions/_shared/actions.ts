@@ -122,6 +122,7 @@ export async function runRefund(d: Deps, i: { ticketId: string; reignOrderId: st
   const facts = await reign.facts(email);
   const charge = facts?.charges.find((c) => c.orderId === i.reignOrderId);
   if (!charge) throw bad('That charge does not belong to this customer in Reign. Nothing was refunded.');
+  if (charge.state !== 'paid') throw bad('Reign does not show that this charge was really paid, so there is nothing to refund. Check it inside Reign.');
   // a second click finds the first refund instead of complaining about the amount
   const [prior] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('todo','running','unknown','done','done_manual') order by (status in ('todo','running','unknown')) desc, created_at desc, id desc limit 1`, [t.store_id, `refund:${charge.orderId}`]);
   if (prior && !(i.againAfter && prior.id === i.againAfter && ['done', 'done_manual'].includes(prior.status))) return { ...already(prior), refundable: charge.refundable };

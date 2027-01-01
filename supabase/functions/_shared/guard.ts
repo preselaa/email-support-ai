@@ -237,6 +237,11 @@ export function checkDraft(i: GuardInput): Flag[] {
     for (const n of nums) if (!i.thread.includes(n)) flags.push({ code: 'order_unverified', level: 'block', text: `The reply mentions order #${n}, but no order matches this customer's email address.` });
   }
 
+  // a charge that never went through must not be called paid, or refunded
+  const ch = i.facts.membership?.charges ?? [], paidAmounts = new Set(ch.filter((c) => c.state === 'paid').map((c) => c.total?.amount));
+  const ghost = ch.find((c) => c.state && c.state !== 'paid' && c.total && !paidAmounts.has(c.total.amount) && draft.includes((c.total.amount / 100).toFixed(2)));
+  if (ghost) flags.push({ code: 'not_paid', level: 'warn', text: `The reply mentions $${(ghost.total!.amount / 100).toFixed(2)}, but Reign does not show that this charge went through. Check it before sending.` });
+
   // 7. leftover template blanks
   if (/\{[a-z_]{2,30}\}/i.test(draft)) flags.push({ code: 'placeholder', level: 'block', text: 'The reply still has a blank like {amount} in it.' });
 

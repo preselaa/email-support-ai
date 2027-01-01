@@ -124,7 +124,10 @@ export class Reign {
     const back = cents(o.refundedAmount) + cents(o.voidedAmount), refunded: Money | null = back ? { amount: back, currency: o.refundedAmount?.currency ?? o.voidedAmount?.currency ?? total?.currency ?? 'USD' } : null;
     const sameCurrency = !total || [o.refundedAmount, o.voidedAmount, o.canceledAmount].every((m: Any) => !m || !m.amount || m.currency === total.currency);
     const left = total && sameCurrency ? Math.max(0, cents(total) - cents(o.refundedAmount) - cents(o.voidedAmount) - cents(o.canceledAmount)) : 0;
-    return { orderId: o.id, createdAt: o.createdAt ?? null, total, refunded, refundable: o.chargedBack ? 0 : left,
+    // Reign lists planned and failed charges next to paid ones, with no "paid" field. Paid ones have a Shopify order number (checked on real orders, Jan 1, 2027).
+    const proof = o.shopifyOrderNumber != null || back > 0 || !!o.chargedBack;
+    const state = proof ? 'paid' as const : o.createdAt && Date.parse(o.createdAt) > Date.now() ? 'scheduled' as const : 'not_confirmed' as const;
+    return { orderId: o.id, createdAt: o.createdAt ?? null, total, refunded, refundable: o.chargedBack || state !== 'paid' ? 0 : left, state,
       isMembership: !!o.subscriptionId, billingCycle: o.billingCycle ?? null, shopifyOrderNumber: o.shopifyOrderNumber != null ? String(o.shopifyOrderNumber) : null, chargedBack: !!o.chargedBack };
   }
 

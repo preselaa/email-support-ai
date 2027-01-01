@@ -97,7 +97,7 @@ export class FakeReign {
   addCustomer(email: string) { const c = { id: this.id('cus'), object: 'customer', email, firstName: 'Dana', lastName: 'Lee', subscriptionStatus: 'never_enrolled' }; this.customers.push(c); return c; }
   addOrder(customerId: string, o: { total: number; createdAt?: string; subscriptionId?: string | null; shopifyOrderNumber?: string | null; refunded?: number; billingCycle?: number; chargedBack?: boolean }) {
     const ord = { id: this.id('ord'), object: 'order', customerId, total: { amount: o.total, currency: 'USD' }, refundedAmount: { amount: o.refunded ?? 0, currency: 'USD' }, voidedAmount: null, canceledAmount: null,
-      createdAt: o.createdAt ?? '2026-12-13T15:00:00Z', subscriptionId: o.subscriptionId ?? null, shopifyOrderNumber: o.shopifyOrderNumber ?? null, billingCycle: o.billingCycle ?? null, chargedBack: !!o.chargedBack };
+      createdAt: o.createdAt ?? '2026-12-13T15:00:00Z', subscriptionId: o.subscriptionId ?? null, shopifyOrderNumber: o.shopifyOrderNumber === undefined ? '#5001' : o.shopifyOrderNumber, billingCycle: o.billingCycle ?? null, chargedBack: !!o.chargedBack };
     this.orders.push(ord); return ord;
   }
   addSub(customerId: string, price = 3999) { const s = { id: this.id('sub'), object: 'subscription', customerId, status: 'active', price: { amount: price, currency: 'USD' }, nextBillingAt: '2027-01-10T15:00:00Z', startedAt: '2026-12-13T15:00:00Z', canceledAt: null, billingFrequency: '28 days' }; this.subs.push(s);
