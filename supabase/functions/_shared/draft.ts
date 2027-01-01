@@ -117,7 +117,7 @@ export async function draftFor(d: Deps, ticketId: string, messageId: string, opt
   const o = facts.order;
   // Stored only if this email still needs an answer: the owner may have replied or skipped it while the AI was writing.
   const stored = await d.db.q(`update tickets set category = $2, sentiment = $3, confidence = $4, ai_draft = $5, draft_original = $5, draft_flags = $6::text::jsonb, draft_for_message = $7::uuid,
-      suggested_action = $8, facts = $9::text::jsonb, order_verified = $10, order_number = $11, shopify_order_id = $12, product = $13, amount = $14, tracking_url = $15,
+      suggested_action = $8, facts = $9::text::jsonb, facts_at = now(), order_verified = $10, order_number = $11, shopify_order_id = $12, product = $13, amount = $14, tracking_url = $15,
       urgent = $16, escalate_reason = $17, status = $18, coached = $19 or (coached and draft_for_message = $7::uuid) where id = $1 and status not in ('resolved','skipped')
       and not exists (select 1 from outbox o where o.send_key = 'reply:' || tickets.id::text || ':' || $7::uuid::text and o.status in ('sending','sent','unknown')) returning id`,
     [t.id, pb.id, ai.sentiment, ai.confidence, ai.reply, JSON.stringify(flags), messageId, pb.action_type, JSON.stringify({ ...facts, pinned: !!pinned }), facts.orderVerified,

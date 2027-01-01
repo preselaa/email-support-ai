@@ -7,6 +7,7 @@ import { AIError } from './ai.ts';
 import { pollConnection } from './ingest.ts';
 import { settleStale } from './actions.ts';
 import { pickSpotChecks } from './quality.ts';
+import { refreshOld } from './refresh.ts';
 
 const BACKOFF_MIN = [1, 5, 15, 60, 180];
 const WAIT_TEXT: Record<string, string> = { paused: 'Waiting: AI is paused', no_ai_key: 'Waiting: no AI key is set', ai_limit: 'Waiting: the monthly AI limit was reached' };
@@ -113,6 +114,7 @@ export async function tick(d: Deps, storeId?: string, budgetMs = 50_000) {
   }
   const jobs = await runJobs(d, { storeId, budgetMs: Math.max(5_000, budgetMs - (d.now().getTime() - started)) });
   await cleanup(d);
+  if (d.now().getTime() - started < budgetMs * 0.7) await refreshOld(d, storeId).catch((e) => console.error('lookup:', errText(e)));
   await pickSpotChecks(d, storeId).catch(() => {});        // the weekly check must never stop the email work
   return { inboxes, jobs };
 }

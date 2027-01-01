@@ -173,6 +173,9 @@ export async function pollConnection(d: Deps, connId: string, budgetMs = 40_000)
   } catch (err) {
     const msg = errText(err);
     await keepSignIn().catch(() => {});
+    // Mail servers drop a line now and then, and the next check a minute later works. Only worry the owner when it has not worked for 10 minutes, or the login is refused.
+    const blip = !!conn.last_ok_at && Date.now() - new Date(conn.last_ok_at).getTime() < 10 * 60_000 && /could not reach the server|unexpected close|connection (not available|closed)/i.test(msg);
+    if (blip) { await d.db.q('update mail_connections set last_error = $2, poll_locked_until = null where id = $1', [connId, msg]); return { ...out, error: msg }; }
     await d.db.q(`update mail_connections set status = case when status = 'disconnected' then status else 'error' end, last_error = $2, poll_locked_until = null where id = $1`, [connId, msg]);
     if (conn.status !== 'error') { await event(d, store.id, null, 'error', `Could not read ${conn.email}`, msg); await alertOwner(d, store, `The inbox ${conn.email} stopped connecting. Open Health.`); }
     return { ...out, error: msg };

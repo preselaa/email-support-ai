@@ -36,6 +36,7 @@ export class Shopify {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(`Shopify ${r.status}: ${JSON.stringify(j.errors ?? j).slice(0, 200)}`);
+    if (j.errors && /not approved to access/i.test(JSON.stringify(j.errors))) throw new Error('Shopify is not letting this app read orders (not approved to access). In the Shopify app open Settings, then Protected customer data access, and turn it on.');
     if (j.errors) throw new Error('Shopify: ' + JSON.stringify(j.errors).slice(0, 200));
     return j.data;
   }
@@ -43,6 +44,12 @@ export class Shopify {
   async ping(): Promise<string> {
     const d = await this.gql('{ shop { name myshopifyDomain } }');
     return `Connected to "${d.shop.name}" (${d.shop.myshopifyDomain}).`;
+  }
+
+  /** Being connected is not enough: Shopify can still refuse to show orders. */
+  async pingOrders(): Promise<string> {
+    await this.gql(`{ orders(first:1){ nodes{ ${ORDER_FIELDS} } } }`);
+    return 'It can read orders.';
   }
 
   private map(o: Any): OrderFacts {
