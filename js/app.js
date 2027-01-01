@@ -305,6 +305,18 @@
     return `<div class="context-box facts">${row('<i data-lucide="user"></i>Customer', `${esc(t.customer.name)}<br><span class="muted">${esc(t.customer.email)}</span>`)}${orderHtml}${memHtml}${pastHtml}</div>`;
   }
 
+  // The order and membership are looked up again when a thread is opened, so what you see is never old. What you are typing is not touched.
+  const factsSeen = new Map();
+  async function freshFacts(t, root, after) {
+    if (demo || t.status === 'skipped' || Date.now() - (factsSeen.get(t.id) || 0) < 120000) return;
+    factsSeen.set(t.id, Date.now());
+    let r; try { r = await B.act({ type: 'refresh_facts', ticket_id: t.id }); } catch { return; }      // the saved facts stay
+    if (!r.facts) return;
+    for (const x of new Set([t, S.tickets.find((y) => y.id === t.id)].filter(Boolean))) { x.facts = r.facts; x.orderVerified = !!r.facts.orderVerified; x.order = (r.facts.order?.name || '').replace('#', ''); }
+    const box = $('.facts', root); if (S.sel !== t.id || !box) return;
+    box.outerHTML = factsPanel(t); after(); icons();
+  }
+
   // They bought with a different address than they write from. The owner can vouch for the order by hand.
   async function linkOrder(t, rerender) {
     const v = await formModal({ title: 'Link an order', icon: 'link', confirm: 'Link it', intro: `Only do this when you are sure the person writing from <b>${esc(t.customer.email)}</b> may know about this order. The reply can then use its items, tracking and address.`, fields: [{ key: 'n', label: 'Order number', plain: 'The order number', placeholder: '#48213', required: true }] });
@@ -403,7 +415,9 @@
     $$('[data-thread-toggle]', root).forEach((b) => (b.onclick = () => { openThreads.has(t.id) ? openThreads.delete(t.id) : openThreads.add(t.id); rerender(); }));
     $$('[data-att]', root).forEach((b) => (b.onclick = () => openAttachment(b)));
     if ($('#loadActions', root)) { $('#loadActions', root).onclick = () => loadActions(t, rerender); if (t.suggestedAction || blockedNow || (S.data?.todos || []).some((a) => a.ticket_id === t.id)) loadActions(t, rerender); }
-    if ($('[data-link-order]', root)) $('[data-link-order]', root).onclick = () => linkOrder(S.tickets.find((x) => x.id === t.id) || t, rerender);
+    const bindLink = () => { if ($('[data-link-order]', root)) $('[data-link-order]', root).onclick = () => linkOrder(S.tickets.find((x) => x.id === t.id) || t, rerender); };
+    bindLink();
+    freshFacts(t, root, bindLink);
     if ($('#unskip', root)) $('#unskip', root).onclick = () => redraft(t.id).then(() => refreshTicket(t.id)).then(rerender).catch(fail);
     $$('[data-d]', root).forEach((b) => (b.onclick = () => {
       const text = $('#detailReply', root).value;

@@ -16,6 +16,7 @@ import { tick, draftNow, retryStuck } from './jobs.ts';
 import { sendReply, skipTicket, approveAll, checkReply, recheckDrafts } from './send.ts';
 import { addLesson, answerSpotCheck, saveRating } from './quality.ts';
 import { draftFor, neverAuto, autoReady, AUTO_MIN_REVIEWED, AUTO_MIN_UNCHANGED } from './draft.ts';
+import { refreshFacts } from './refresh.ts';
 import { actionPreview, runRefund, runCancel, checkAction, retryAction, addTodo, tickOff, dismissAction, changeAddress } from './actions.ts';
 import { pasteEmail } from './paste.ts';
 import { shopifyFor, reignFor } from './facts.ts';
@@ -120,6 +121,7 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
         });
         return ok();
       }
+      case 'refresh_facts': { await forTicket(); return ok({ facts: await refreshFacts(d, p.ticket_id) }); }
       case 'action_preview': { await forTicket(); return ok(await actionPreview(d, p.ticket_id)); }
       case 'refund': { const m = await forTicket(true); return acted(await runRefund(d, { ticketId: p.ticket_id, reignOrderId: String(p.reign_order_id ?? ''), amountCents: Number(p.amount_cents), userId: m.userId, againAfter: p.again_after ?? null })); }
       case 'cancel_membership': { const m = await forTicket(true); return acted(await runCancel(d, { ticketId: p.ticket_id, subscriptionId: String(p.subscription_id ?? ''), userId: m.userId })); }
@@ -143,7 +145,7 @@ const SETTING_FIELDS: Record<string, 'num' | 'int' | 'text' | 'intnull' | 'bool'
 async function testService(d: Deps, storeId: string, service: string): Promise<{ service: string; ok: boolean; detail: string }> {
   const one = async (fn: () => Promise<string>) => { try { return { service, ok: true, detail: await fn() }; } catch (e) { return { service, ok: false, detail: errText(e) }; } };
   const c = await loadCreds(d, storeId);
-  if (service === 'shopify') return one(async () => { const s = shopifyFor(d, c); if (!s.ready) throw new Error('Shopify is not connected yet.'); return s.ping(); });
+  if (service === 'shopify') return one(async () => { const s = shopifyFor(d, c); if (!s.ready) throw new Error('Shopify is not connected yet.'); return `${await s.ping()} ${await s.pingOrders()}`; });
   if (service === 'reign') return one(async () => { const r = reignFor(d, c); if (!r.ready) throw new Error('Reign is not connected yet.'); return r.ping(); });
   if (service === 'ai') return one(() => pingAI(d.fetch, c.aiKey));
   return { service, ok: false, detail: 'Unknown service.' };
@@ -255,7 +257,7 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         if (!r.ready) return ok({ connected: false });
         const days = totalsRange(String(p.range), d.now());
         try { return ok({ connected: true, ...days, ...(await r.totals(days.from, days.to)) }); }
-        catch (e) { return ok({ connected: true, error: errText(e) }); }
+        catch (e) { console.error('reign totals:', errText(e)); return ok({ connected: true, error: errText(e) }); }
       }
       case 'clear_keys': { await member(true); if (!['shopify', 'reign', 'ai'].includes(p.service)) throw bad('Unknown service.'); await clearCredential(d, p.store_id, p.service); return ok(); }
 
