@@ -73,7 +73,8 @@ async function learn(db: Any, store: Any, category: string | null, customerId: s
   const cats: string[] = (await db.q('select id from playbook where store_id = $1', [store.id])).map((p: Any) => p.id);
   const cat = category && cats.includes(category) ? category : quickCategory(question, cats);
   if (!cat) return false;
-  const answer = scrub(reply, known).slice(0, 4000);
+  // the name after "Hi" is taken out even when it differs from the name on their email
+  const answer = scrub(reply, known).replace(/^(\s*(?:hi|hello|hey|dear)[ \t]+)(?!there\b|\{)[\p{L}][\p{L}'\- ]{0,40}?(?=[ \t]*[,!:\r\n])/iu, '$1{first_name}').slice(0, 4000);
   const saved = await db.q(`insert into playbook_examples (store_id, category, customer_id, customer_text, reply_text)
     select $1, $2, $3::uuid, $4, $5 where not exists (select 1 from playbook_examples where store_id = $1 and reply_text = $5) returning id`, [store.id, cat, customerId, scrub(question, known).slice(0, 2000), answer]);
   return saved.length > 0;
