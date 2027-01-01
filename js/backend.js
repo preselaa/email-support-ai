@@ -14,12 +14,14 @@ window.LiveBackend = (() => {
     const msgs = (r.messages || []).slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
     // an email whose sender could not be read has a stand-in address. Show it as what it is
     const real = r.customers?.email || '', email = real.startsWith('no-address:') ? '' : real, name = r.customers?.name || email || 'Unknown sender';
+    const lastInId = [...msgs].reverse().find((m) => m.direction === 'in')?.id || null;       // the email a reply would answer
+    const stale = !!r.draft_for_message && r.draft_for_message !== lastInId;                 // written for an earlier email: never show it as the next answer
     return {
       id: r.id, storeId: r.store_id, status: r.status, category: r.category || 'product_q', subject: r.subject || '(no subject)', source: r.source || 'mail',
       urgent: !!r.urgent, escalateReason: r.escalate_reason || '', skipReason: r.skip_reason || '', resolution: r.resolution || '',
-      confidence: Number(r.confidence ?? 0), sentiment: r.sentiment || 'neutral', draft: r.ai_draft || '', draftOriginal: r.draft_original || '', flags: r.draft_flags || [],
+      confidence: Number(r.confidence ?? 0), sentiment: r.sentiment || 'neutral', draft: stale ? '' : r.ai_draft || '', draftOriginal: stale ? '' : r.draft_original || '', flags: stale ? [] : r.draft_flags || [],
       facts: r.facts || null, orderVerified: !!r.order_verified, order: r.order_number || '', product: r.product || '', amount: r.amount, suggestedAction: r.suggested_action || '', csat: r.csat || '',
-      lastInId: [...msgs].reverse().find((m) => m.direction === 'in')?.id || null,       // the email a reply would answer
+      lastInId,
       time: new Date(r.created_at), updated: new Date(r.updated_at), responseSec: r.first_response_sec || 0,
       customer: { id: r.customers?.id || r.customer_id, name, first: name.split(' ')[0], email, color: colorFor(email || name) },
       thread: msgs.map((m) => ({ id: m.id, from: m.direction === 'in' ? 'customer' : 'us', by: m.sent_by, text: m.body, time: new Date(m.created_at), fromName: m.from_name || '', unchanged: m.unchanged,
