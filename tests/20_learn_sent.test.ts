@@ -52,3 +52,19 @@ test('a reply from the mail app marks the thread answered and is learned', async
   assert.equal((await db.q('select 1 from playbook_examples')).length, 2);
   for (const box of [imap.storage.INBOX, imap.storage[''].folders.Sent]) for (const m of box.messages) assert.ok(!(m.flags ?? []).includes('\\Deleted'));
 });
+
+test('a reply sent from the app gets one copy in the Sent folder, in the same thread, and nothing is emailed', async () => {
+  const t = await one(`select id from tickets`);
+  await db.q(`insert into outbox (store_id, ticket_id, send_key, to_email, subject, body, message_id_header, status, sent_by, sent_at)
+    values ($1, $2, 'copy-test', 'omar@example.com', 'Re: Where is my order', 'Hi Omar, this one was sent from the app.', '<app-1@test.example>', 'sent', 'human', now())`, [store, t.id]);
+  await db.q(`insert into messages (store_id, ticket_id, direction, sent_by, from_email, subject, body, provider_message_id, message_id_header, in_reply_to)
+    values ($1, $2, 'out', 'human', 'inbox@test.example', 'Re: Where is my order', 'Hi Omar, this one was sent from the app.', 'out:copy-test', '<app-1@test.example>', '<q-new@x>')`, [store, t.id]);
+  const learned = (await db.q('select 1 from playbook_examples')).length;
+  await tick(w.deps); await tick(w.deps); await tick(w.deps);
+  const copies = imap.storage[''].folders.Sent.messages.filter((m: any) => String(m.raw).includes('Message-ID: <app-1@test.example>'));
+  assert.equal(copies.length, 1);
+  assert.match(String(copies[0].raw), /In-Reply-To: <q-new@x>/);
+  assert.ok(copies[0].flags.includes('\\Seen'));
+  assert.ok((await one(`select saved_to_sent_at from outbox where send_key = 'copy-test'`)).saved_to_sent_at);
+  assert.equal((await db.q('select 1 from playbook_examples')).length, learned);
+});

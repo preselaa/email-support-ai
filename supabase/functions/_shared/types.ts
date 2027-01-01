@@ -72,6 +72,7 @@ export interface MailPlug {
   startCursor(since: Date | null): Promise<Any>;
   fetchNew(cursor: Any, limit: number): Promise<FetchResult>;
   fetchSent?(cursor: Any, limit: number): Promise<{ emails: SentEmail[]; cursor: Any }>;      // read only. Only the IMAP plug has it so far
+  saveSent?(mail: OutMail, at: Date): Promise<void>;      // puts a copy of an already sent email in the Sent folder (IMAP only)
   fetchThread(ref: { providerThreadId: string | null; messageId: string | null }): Promise<InEmail[]>;
   send(mail: OutMail): Promise<{ providerMessageId: string | null }>;
   disconnect(): Promise<void>;

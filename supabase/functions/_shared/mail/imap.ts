@@ -173,6 +173,17 @@ export class ImapSmtp implements MailPlug {
     });
   }
 
+  async saveSent(mail: OutMail, at: Date): Promise<void> {
+    await this.withInbox(async (c) => {
+      const boxes: Any[] = await c.list();
+      const sent = (boxes.find((b) => b.specialUse === '\\Sent') ?? boxes.find((b) => /^(inbox[./])?sent( items| messages| mail)?$/i.test(b.path)))?.path as string | undefined;
+      if (!sent) return;
+      await c.mailboxOpen(sent, { readOnly: true });
+      const there: number[] = (await c.search({ header: { 'message-id': mail.messageId } }, { uid: true })) || [];
+      if (!there.length) await c.append(sent, buildMime(mail, at), ['\\Seen'], at);
+    });
+  }
+
   async fetchThread(ref: { providerThreadId: string | null; messageId: string | null }): Promise<InEmail[]> {
     if (!ref.messageId) return [];
     return this.withInbox(async (c) => {
