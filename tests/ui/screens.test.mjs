@@ -231,3 +231,18 @@ test('the rating page sends the signed link and the answer, nothing else', async
   assert.deepEqual(sent, { action: 'rate', token: 'abc.def', verdict: 'bad' });
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/rate.png` }); await ctx.close();
 });
+
+test('new mail shows up by itself, and what you were typing stays', async () => {
+  const s = await open('desktop'); const { page } = s;
+  await page.click('[data-view="inbox"]'); await page.click('#replyTabs [data-r="needs"]'); await page.click('#ticketList .ticket');
+  await page.fill('#detailReply', 'half written'); const first = await page.locator('#detailReply').elementHandle();
+  await page.evaluate(() => { window.App.B._inject({ subject: 'Brand new email', over: { status: 'pending', updated: new Date(Date.now() + 5000) } }); window.App.B._event('received', 'Email received from Test', ''); });
+  await page.waitForSelector('#ticketList .ticket:has-text("Brand new email")', { timeout: 8000 });
+  assert.equal(await page.inputValue('#detailReply'), 'half written');
+  assert.equal(await first.evaluate((e) => e.isConnected), true, 'the open thread was not redrawn');
+  await page.click('[data-view="needs"]'); const box = page.locator('#needsList .reply-edit').last(); await box.fill('typing on a card'); await box.focus();
+  await page.evaluate(() => { window.App.B._inject({ subject: 'Second new one', over: { status: 'pending', updated: new Date(Date.now() + 9000) } }); window.App.B._event('received', 'Email received from Test', ''); });
+  await page.waitForSelector('#needsList :text("Second new one")', { timeout: 8000 });
+  assert.equal(await page.evaluate(() => document.activeElement.value), 'typing on a card');
+  assert.deepEqual(s.errors, []); await s.close();
+});

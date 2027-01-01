@@ -33,7 +33,7 @@
     $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
     $('#viewTitle').textContent = TITLES[view][0]; $('#viewSub').textContent = TITLES[view][1];
-    $('#sidebar').classList.remove('open'); $('#newPill')?.remove(); newSince = 0;
+    $('#sidebar').classList.remove('open'); $('#newPill')?.remove(); S.detailSig = '';
     render();
   }
   $$('.nav-item').forEach((n) => n.addEventListener('click', () => go(n.dataset.view)));
@@ -54,7 +54,7 @@
   };
 
   // ---------------- Loading ----------------
-  let loadSeq = 0, newSince = 0;
+  let loadSeq = 0;
   async function loadStore() {
     const my = ++loadSeq; const st = S.store;
     S.sel = null; S.selCustomer = null; S.found = null; S.status = null; inboxF.page = 1;
@@ -80,15 +80,30 @@
     if (e.ticket_id) await refreshTicket(e.ticket_id).catch(() => {});
     if (S.view === 'live') renderFeed('#liveFeed'); if (S.view === 'dashboard') renderFeed('#miniFeed', 7);
     updateBadges();
-    // Don't move the list under the reader: show a "new" button instead of re-drawing
-    if (['needs', 'inbox', 'customers'].includes(S.view) && ['received', 'draft', 'escalated'].includes(e.type)) { newSince++; showNewPill(); }
-    clearTimeout(eventTimer); eventTimer = setTimeout(() => reload(true), 5000);
+    if (e.type === 'received') toast(e.title, '', 'mail');
+    clearTimeout(eventTimer); eventTimer = setTimeout(() => reload(true).then(autoShow), 1200);
   }
-  function showNewPill() {
-    let p = $('#newPill'); if (!p) { p = document.createElement('button'); p.id = 'newPill'; p.className = 'new-pill'; document.body.appendChild(p); }
-    p.innerHTML = `<i data-lucide="arrow-up"></i>${newSince} update${newSince === 1 ? '' : 's'} · tap to show`; p.onclick = () => { newSince = 0; p.remove(); render(); }; icons();
+  // New mail shows up by itself. The screen is only redrawn when something changed, and what you typed is kept.
+  const listSig = () => JSON.stringify([S.tickets.map((t) => [t.id, t.status, +t.updated, t.thread.length, t.draft]), (S.data?.todos || []).map((a) => a.id + a.status), (S.data?.unsure || []).length, (S.data?.jobs || []).map((j) => j.id + j.status)]);
+  const threadSig = (t) => (t ? JSON.stringify([t.id, t.status, t.thread.length, t.draft, t.flags, t.order, t.escalateReason]) : '');
+  let showTimer = null;
+  function autoShow() {
+    clearTimeout(showTimer);
+    const draw = { needs: renderNeeds, inbox: () => renderInbox(true), customers: renderCustomers, dashboard: renderDashboard }[S.view];
+    updateBadges();
+    if (!draw || !S.data || listSig() === S.shown) return;
+    if ($('.modal-overlay') || $('.armed') || document.activeElement?.matches('select')) { showTimer = setTimeout(autoShow, 2000); return; }      // never pull a button or a box out from under a tap
+    keepTyping(draw); S.shown = listSig(); icons();
   }
-
+  function keepTyping(draw) {
+    const view = $('#view-' + S.view), key = (el) => (el.closest('.approval')?.dataset.id || S.sel || '') + ':' + (el.className || '') + ':' + el.id;
+    const kept = $$('textarea', view).filter((el) => el.value !== el.defaultValue || el === document.activeElement).map((el) => ({ k: key(el), value: el.value, edited: el.value !== el.defaultValue, focus: el === document.activeElement, from: el.selectionStart, to: el.selectionEnd }));
+    const y = window.scrollY, actions = !!$('#actionsPanel h3', view), sel = S.sel;
+    draw();
+    for (const x of kept) { const el = $$('textarea', view).find((n) => key(n) === x.k); if (!el) continue; if (x.edited) el.value = x.value; if (x.focus) { el.focus({ preventScroll: true }); el.setSelectionRange(x.from, x.to); } }
+    if (actions && S.sel === sel && $('#loadActions', view)) $('#loadActions', view).click();
+    window.scrollTo(0, y);
+  }
   function needsCounts() {
     const d = S.data || {}; const urgent = S.tickets.filter((t) => t.status === 'escalated'), drafts = S.tickets.filter((t) => t.status === 'pending');
     const todos = (d.todos || []).length + (d.unsure || []).length, stuck = (d.jobs || []).filter((j) => j.status === 'stuck').length;
@@ -307,7 +322,7 @@
     if (inboxF.date === 'custom') { if (inboxF.from && t.time < new Date(inboxF.from + 'T00:00')) return false; if (inboxF.to && t.time > new Date(inboxF.to + 'T23:59:59')) return false; }
     return true;
   }
-  function renderInbox() {
+  function renderInbox(keep) {
     const bar = $('#inboxFilters');
     if (!bar.dataset.built || bar.dataset.cats !== String(S.cats.length)) {
       bar.dataset.built = 1; bar.dataset.cats = String(S.cats.length);
@@ -338,7 +353,9 @@
     $('#inboxOlder').innerHTML = S.more ? '<button class="btn ghost sm" id="olderBtn" style="width:100%;justify-content:center;margin-top:8px"><i data-lucide="history"></i>Load older emails</button>' : '';
     if (S.more) $('#olderBtn').onclick = async () => { try { const r = await B.loadOlder(S.store.id, S.oldest); const have = new Set(S.tickets.map((t) => t.id)); if (r.tickets.length) S.oldest = r.tickets[r.tickets.length - 1].updated.toISOString(); S.tickets.push(...r.tickets.filter((t) => !have.has(t.id))); S.more = r.more; renderInbox(); } catch (e) { fail(e); } };
     const t = pool.find((x) => x.id === S.sel);
-    showDetail($('#ticketDetail'), t, renderInbox);
+    // on a self-refresh the open thread is left alone unless it changed
+    if (keep !== true || threadSig(t) !== S.detailSig) showDetail($('#ticketDetail'), t, renderInbox);
+    S.detailSig = threadSig(t); S.shown = listSig();
     icons();
   }
 
@@ -473,12 +490,18 @@
   }
   $$('#feedFilters .chip').forEach((c) => (c.onclick = () => { $$('#feedFilters .chip').forEach((x) => x.classList.remove('active')); c.classList.add('active'); feedFilter = c.dataset.f; renderFeed('#liveFeed'); }));
   setInterval(() => { if (S.view === 'live') renderFeed('#liveFeed'); }, 30000);
-  // The live connection can drop without a word (a sleeping laptop, bad wifi). So once a minute the numbers are read again.
-  if (!demo) setInterval(async () => {
-    if (document.hidden || !S.store || !S.data || $('.modal-overlay')) return;
-    const n = needsCounts().total; await reload(true); const more = needsCounts().total - n;
-    if (more > 0 && S.view === 'needs' && !$('#newPill')) { newSince = more; showNewPill(); }
-  }, 60000);
+  // The live connection can drop without a word (a sleeping laptop, bad wifi). So every 10 seconds the page asks whether
+  // anything changed (two tiny reads), and once a minute it reads everything again anyway.
+  let seen = null, ticks = 0, checking = false;
+  async function check() {
+    if (document.hidden || !S.store || !S.data || checking) return;
+    checking = true;
+    try { const mark = await B.peek(S.store.id); if (mark !== seen || ++ticks >= 6) { seen = mark; ticks = 0; await reload(true); autoShow(); } } catch { /* try again next time */ }
+    checking = false;
+  }
+  setInterval(check, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { ticks = 6; check(); } });
+  window.App.check = check;
 
   // ---------------- Customers ----------------
   const custF = { q: '', page: 1, size: 10, open: null };
@@ -776,7 +799,7 @@
 
   // ---------------- Render ----------------
   function render() {
-    updateBadges();
+    updateBadges(); S.shown = listSig();
     if (!S.store) { $$('.view.active').forEach((v) => v.classList.remove('active')); $('#view-needs').classList.add('active'); $('#needsList').innerHTML = `<div class="empty" style="padding:50px"><i data-lucide="store"></i><p><b>No store yet.</b></p><p class="muted">Add your first store to begin.</p><button class="btn" id="firstStore" style="margin-top:10px">Add a store</button></div>`; $('#approveAll').hidden = true; $('#firstStore').onclick = addStore; return icons(); }
     ({ needs: renderNeeds, paste: () => {}, inbox: renderInbox, live: () => renderFeed('#liveFeed'), customers: renderCustomers, dashboard: renderDashboard, analytics: renderAnalytics, checklist: renderChecklist, connect: renderConnect, playbook: renderPlaybook, automations: renderAutomations, health: renderHealth, settings: renderSettings }[S.view] || renderNeeds)();
     icons();
