@@ -255,6 +255,10 @@ textarea:focus, input:focus, select:focus { border-color: var(--blue); }
 .action-box.done > svg { color: var(--green); }
 .btn.amber { background: var(--amber); color: #111; }
 .reply-box { border-top: 1px solid var(--line); padding-top: 12px; }
+/* the boxes you write a reply in stand out clearly */
+textarea.reply-edit { border: 2px solid #4b6398; border-radius: 12px; background: #0d111b; padding: 12px 14px; }
+textarea.reply-edit:hover { border-color: #6483c4; }
+textarea.reply-edit:focus { border-color: var(--blue); box-shadow: 0 0 0 4px rgba(59,130,246,.22); }
 @media (max-width: 820px) { .bubble { max-width: 95%; } .action-box { flex-wrap: wrap; } }
 
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; color: var(--muted); font-size: 12px; }
@@ -330,8 +334,6 @@ textarea:focus, input:focus, select:focus { border-color: var(--blue); }
 .btn:not(.ghost):not(.red):not(.green):not(.amber):not(.danger) { background: linear-gradient(180deg, #4f8ff7, #3b82f6); }
 .btn:active { transform: translateY(0) scale(.98); }
 @media (max-width: 820px) { .ts-item { border: 0; } .tmsg-time { margin-left: 0; width: 100%; } }
-.new-pill { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 150; display: flex; align-items: center; gap: 8px; background: linear-gradient(180deg, #4f8ff7, #3b82f6); color: #fff; border: 0; border-radius: 99px; padding: 10px 18px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; box-shadow: 0 10px 30px rgba(59,130,246,.45); animation: slideIn .3s ease; }
-.new-pill svg { width: 15px; height: 15px; }
 
 /* ===== Store switcher ===== */
 .store-switch { position: relative; margin-bottom: 4px; }

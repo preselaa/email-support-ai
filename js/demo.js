@@ -78,6 +78,7 @@ window.DemoBackend = (() => {
   B.loadOlder = async () => ({ tickets: [], more: false });
   B.ticket = async (id) => tickets.find((t) => t.id === id) || null;
   B.search = async (_s, q) => { q = q.toLowerCase(); return tickets.filter((t) => (t.customer.name + t.customer.email + t.subject + t.order).toLowerCase().includes(q)); };
+  B.peek = async () => events[0]?.id || '';
   B.events = async (_s, type) => events.filter((e) => e.type === type).slice(0, 30);
   B.history = async () => [];
   B.subscribe = (_s, fn) => { listeners = [fn]; };

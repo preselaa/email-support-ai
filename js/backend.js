@@ -99,6 +99,12 @@ window.LiveBackend = (() => {
     const b = cust.length ? must(await sb.from('tickets').select(TICKET).eq('store_id', storeId).in('customer_id', cust).order('updated_at', { ascending: false }).limit(100)) : [];
     const seen = new Set(); return [...a, ...b].filter((t) => !seen.has(t.id) && seen.add(t.id)).map(mapTicket);
   };
+  // a tiny "did anything change?" read
+  B.peek = async (storeId) => {
+    const newest = (t, col) => sb.from(t).select(col).eq('store_id', storeId).order(col, { ascending: false }).limit(1);
+    const [a, b] = await Promise.all([newest('tickets', 'updated_at'), newest('events', 'created_at')]);
+    return `${must(a)[0]?.updated_at || ''}|${must(b)[0]?.created_at || ''}`;
+  };
   B.events = async (storeId, type) => must(await sb.from('events').select('*').eq('store_id', storeId).eq('type', type).order('created_at', { ascending: false }).limit(30));
   B.history = async (storeId) => must(await sb.from('playbook_history').select('id,playbook_id,created_at').eq('store_id', storeId).order('created_at', { ascending: false }).limit(50));
   B.subscribe = (storeId, onEvent) => {
