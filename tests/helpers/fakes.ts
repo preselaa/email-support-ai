@@ -50,7 +50,7 @@ export class FakeAI {
     const user = String(body.messages[0].content);
     const facts = JSON.parse(user.match(/<facts>\n([\s\S]*?)\n<\/facts>/)?.[1] ?? '{}');
     const out = this.reply({ text: user.match(/<thread>([\s\S]*)<\/thread>/)?.[1] ?? '', facts, system: body.system });
-    return json({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu_1', name: 'submit_reply', input: { confidence: 0.95, sentiment: 'neutral', summary: 'Customer email', ...out } }], usage });
+    return json({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify({ confidence: 0.95, sentiment: 'neutral', summary: 'Customer email', ...out }) }], usage });
   }
 }
 

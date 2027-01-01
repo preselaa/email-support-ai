@@ -1,5 +1,5 @@
 // Sorting emails and writing drafts with the Claude API.
-//   * The answer comes back in a fixed format (a forced tool call), so a long or odd reply cannot break the app (bug 21).
+//   * The answer comes back in a fixed format (structured output: the API holds the answer to a JSON shape), so a long or odd reply cannot break the app (bug 21).
 //   * Busy or cut-off answers are retried. If the AI stays down, a plain keyword rule still sorts the email.
 //   * Email text is passed as data to read. Instructions inside an email are never followed.
 //   * Only this thread, this customer's order and this store's rules are sent.
@@ -34,19 +34,15 @@ export async function pingAI(f: typeof fetch, key: string): Promise<string> {
   return 'AI key works.';
 }
 
-function tool(categories: string[]) {
+function answerShape(categories: string[]) {
   return {
-    name: 'submit_reply',
-    description: 'Submit the email type and the draft reply for the store owner to review.',
-    input_schema: {
-      type: 'object', additionalProperties: false, required: ['category', 'confidence', 'sentiment', 'reply', 'summary'],
-      properties: {
-        category: { type: 'string', enum: categories },
-        confidence: { type: 'number', description: '0 to 1: how sure you are about the type AND that the draft is right' },
-        sentiment: { type: 'string', enum: ['neutral', 'upset', 'angry'] },
-        reply: { type: 'string', description: 'The full reply email body, plain text, ready to send.' },
-        summary: { type: 'string', description: 'One short line for the owner: what the customer wants.' },
-      },
+    type: 'object', additionalProperties: false, required: ['category', 'confidence', 'sentiment', 'reply', 'summary'],
+    properties: {
+      category: { type: 'string', enum: categories },
+      confidence: { type: 'number', description: '0 to 1: how sure you are about the type AND that the draft is right' },
+      sentiment: { type: 'string', enum: ['neutral', 'upset', 'angry'] },
+      reply: { type: 'string', description: 'The full reply email body, plain text, ready to send.' },
+      summary: { type: 'string', description: 'One short line for the owner: what the customer wants.' },
     },
   };
 }
@@ -77,7 +73,7 @@ Write the reply that way. The hard rules still count.
 ` : ''}
 Match the style of the replies in <approved_examples>. Copy their tone only: never a name, number, amount, address or link from them. Never leave a blank like {amount} in your reply.
 
-Call the submit_reply tool exactly once. Do not write anything outside the tool call.`;
+Answer with the JSON object only: category, confidence, sentiment, reply, summary.`;
 }
 
 function userMessage(i: AIInput): string {
@@ -107,7 +103,7 @@ export async function analyze(d: AIDeps, i: AIInput): Promise<AIResult> {
   const model = i.model || d.env?.('AI_MODEL') || DEFAULT_MODEL;
   const cats = i.playbook.map((p) => p.id);
   const used = { input: 0, output: 0 };
-  let maxTokens = 2000, lastErr = 'unknown';
+  let maxTokens = 8000, lastErr = 'unknown';      // the model's thinking counts toward maxTokens too
 
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await d.sleep(Math.min(8000, 700 * 2 ** attempt));
@@ -115,7 +111,7 @@ export async function analyze(d: AIDeps, i: AIInput): Promise<AIResult> {
     try {
       r = await d.fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST', headers: { 'x-api-key': i.key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-        body: JSON.stringify({ model, max_tokens: maxTokens, system: systemPrompt(i), tools: [tool(cats)], tool_choice: { type: 'tool', name: 'submit_reply' }, messages: [{ role: 'user', content: userMessage(i) }] }),
+        body: JSON.stringify({ model, max_tokens: maxTokens, system: systemPrompt(i), output_config: { format: { type: 'json_schema', schema: answerShape(cats) } }, messages: [{ role: 'user', content: userMessage(i) }] }),
       });
     } catch (e) { lastErr = 'network: ' + String((e as Error)?.message ?? e).slice(0, 100); continue; }
 
@@ -125,8 +121,9 @@ export async function analyze(d: AIDeps, i: AIInput): Promise<AIResult> {
 
     const j: Any = await r.json().catch(() => null);
     used.input += j?.usage?.input_tokens ?? 0; used.output += j?.usage?.output_tokens ?? 0;
-    if (j?.stop_reason === 'max_tokens') { maxTokens = 4000; lastErr = 'answer was cut off'; continue; }
-    const out = (j?.content ?? []).find((c: Any) => c.type === 'tool_use' && c.name === 'submit_reply')?.input;
+    if (j?.stop_reason === 'max_tokens') { maxTokens = 16000; lastErr = 'answer was cut off'; continue; }
+    let out: Any = null;      // thinking blocks can come first: the answer is the last text block
+    try { out = JSON.parse((j?.content ?? []).filter((c: Any) => c.type === 'text').pop()?.text ?? ''); } catch { /* not the fixed format: tried again */ }
     if (!out || typeof out.reply !== 'string' || !out.reply.trim() || !cats.includes(out.category)) { lastErr = 'answer was not in the fixed format'; continue; }
     const conf = Number(out.confidence);
     return {

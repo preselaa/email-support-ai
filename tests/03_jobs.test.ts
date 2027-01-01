@@ -74,8 +74,9 @@ test('bug 21: a busy AI is retried, a cut-off answer is retried with more room, 
   w.mail.deliver(email());
   await tick(w.deps);
   assert.equal(w.ai.calls, 4);
-  assert.equal(w.ai.lastBody.max_tokens, 4000, 'second try after a cut-off asks for more room');
-  assert.equal(w.ai.lastBody.tool_choice.name, 'submit_reply', 'fixed answer format');
+  assert.equal(w.ai.lastBody.max_tokens, 16000, 'second try after a cut-off asks for more room');
+  assert.equal(w.ai.lastBody.output_config.format.type, 'json_schema', 'fixed answer format');
+  assert.equal(w.ai.lastBody.tool_choice, undefined, 'current models refuse a forced tool call');
   assert.equal((await one(`select status from tickets`)).status, 'pending');
 });
 
