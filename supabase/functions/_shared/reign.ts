@@ -91,10 +91,10 @@ export class Reign {
   }
   async ping(): Promise<string> {
     const m = await this.me();
-    const missing = ['read', 'refunds', 'subscriptions'].filter((s) => !m.scopes.includes(s) && !(m.scopes.includes('write') && s !== 'read'));
-    if (m.scopes.includes('write')) throw new Error('This key has the wide "write" permission. For safety, make a new key with only read, refunds and subscriptions ticked.');
-    if (missing.length) throw new Error(`Connected, but the key is missing: ${missing.join(', ')}. Make a new key with read, refunds and subscriptions ticked.`);
-    return `Connected to Reign (${m.mode === 'test' ? 'SANDBOX, no real money' : 'live'}). Permissions: ${m.scopes.join(', ')}.`;
+    if (m.scopes.includes('write')) throw new Error('This key has the wide "write" permission. For safety, make a new key with only read ticked.');
+    if (!m.scopes.includes('read')) throw new Error('Connected, but the key is missing: read. Make a new key with read ticked.');
+    const can = [m.scopes.includes('refunds') ? 'refund' : '', m.scopes.includes('subscriptions') ? 'cancel memberships' : ''].filter(Boolean).join(' and ');
+    return `Connected to Reign (${m.mode === 'test' ? 'SANDBOX, no real money' : 'live'}). ${can ? `This key can ${can}, only when you press the button.` : 'Read only: this key cannot refund or cancel anything.'}`;
   }
 
   /** Reign's own totals for those days: money refunded and subscriptions cancelled, everywhere (not only through emails). */

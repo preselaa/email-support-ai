@@ -45,10 +45,13 @@ export async function actionPreview(d: Deps, ticketId: string) {
   const actions = await d.db.q<Any>('select * from actions where store_id = $1 and customer_id = $2 order by created_at desc limit 50', [t.store_id, t.customer_id]);
   return {
     customer_email: email, suggested: t.suggested_action, order: t.order_verified ? t.facts?.order ?? null : null,
-    reign: { connected: reign.ready, sandbox: reign.sandbox, error: reignError }, shopify: { connected: shopifyFor(d, creds).ready },
+    reign: { connected: reign.ready, sandbox: reign.sandbox, error: reignError, canRefund: may(creds, 'refunds'), canCancel: may(creds, 'subscriptions') }, shopify: { connected: shopifyFor(d, creds).ready },
     membership, actions: actions.map(publicAction),
   };
 }
+
+// A key without the permission can never move money or cancel. Reign refuses it too; this stops before even asking.
+const may = (creds: Any, scope: string) => !creds.reign.scopes || creds.reign.scopes.includes(scope);
 
 async function start(d: Deps, t: Any, type: string, targetKey: string, fields: { amount?: number; currency?: string; detail?: Any; status?: string; note?: string }, userId: string | null, again: boolean | string = false): Promise<{ action: Any; fresh: boolean }> {
   const [live] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and status in ('todo','running','unknown') limit 1`, [t.store_id, targetKey]);
@@ -115,6 +118,7 @@ export async function runRefund(d: Deps, i: { ticketId: string; reignOrderId: st
   const { t, creds, email, who } = await ctx(d, i.ticketId);
   const reign = reignFor(d, creds);
   if (!reign.ready) throw bad('Reign is not connected, so the app cannot give money back. Refund inside Reign, then add it as a to-do and tick it off.');
+  if (!may(creds, 'refunds')) throw bad('Your Reign key is read only, so the app cannot give money back. Refund inside Reign.');
   const facts = await reign.facts(email);
   const charge = facts?.charges.find((c) => c.orderId === i.reignOrderId);
   if (!charge) throw bad('That charge does not belong to this customer in Reign. Nothing was refunded.');
@@ -156,6 +160,7 @@ export async function runCancel(d: Deps, i: { ticketId: string; subscriptionId: 
   const { t, creds, email, who } = await ctx(d, i.ticketId);
   const reign = reignFor(d, creds);
   if (!reign.ready) throw bad('Reign is not connected, so the app cannot cancel. Cancel inside Reign, then add it as a to-do and tick it off.');
+  if (!may(creds, 'subscriptions')) throw bad('Your Reign key is read only, so the app cannot cancel. Cancel inside Reign.');
   if (!i.subscriptionId) throw bad('Pick which membership to cancel.');
   const facts = await reign.facts(email);
   const m = facts?.memberships.find((x) => x.id === i.subscriptionId);
@@ -209,6 +214,7 @@ export async function retryAction(d: Deps, actionId: string, userId: string | nu
   // another try for the same charge is open, or went through since: this one must not run on top of it
   const [other] = await d.db.q<Any>(`select * from actions where store_id = $1 and target_key = $2 and id <> $3 and (status in ('todo','running','unknown') or (status in ('done','done_manual') and created_at >= $4)) order by created_at desc limit 1`, [a.store_id, a.target_key, a.id, new Date(a.created_at).toISOString()]);
   if (other) return already(other);
+  if (!may(await loadCreds(d, a.store_id), a.type === 'refund' ? 'refunds' : 'subscriptions')) throw bad('Your Reign key is read only, so the app cannot send this again. Do it inside Reign.');
   const checked = a.status === 'unknown' ? await checkAction(d, actionId, userId) : null;
   if (checked?.ok) return checked;
   const [t] = await d.db.q<Any>('select t.*, c.email as customer_email, c.name as customer_name from tickets t join customers c on c.id = t.customer_id where t.id = $1', [a.ticket_id]);
