@@ -77,7 +77,7 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
       return ok(r);
     };
     switch (type) {
-      case 'send_reply': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, noAction: !!p.no_action, forMessage: p.for_message })); }
+      case 'send_reply': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, noAction: !!p.no_action, forMessage: p.for_message, after: p.after || null })); }
       case 'mark_sent': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, markOnly: true, noAction: !!p.no_action, forMessage: p.for_message })); }
       case 'skip': { await forTicket(); await skipTicket(d, p.ticket_id, p.for_message); return ok(); }
       case 'check_reply': { await forTicket(); const [t] = await d.db.q<Any>('select t.*, c.email as customer_email from tickets t join customers c on c.id = t.customer_id where t.id = $1', [p.ticket_id]); const { flags, stop } = await checkReply(d, t, String(p.body ?? '')); return ok({ flags, blocked: stop.length > 0 || blocked(flags) }); }
@@ -106,7 +106,8 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
         const answered = String(o.send_key).split(':')[2] || null;          // the customer email this reply was for
         if (p.choice === 'resend') {
           await d.db.q(`update outbox set status = 'failed', error = 'You chose to send it again.' where id = $1 and status = 'unknown'`, [o.id]);
-          return ok(await sendReply(d, { ticketId: o.ticket_id, text: o.body, sentBy: 'human', userId: m.userId, forMessage: answered }));
+          const extra = String(o.send_key).startsWith('follow:');
+          return ok(await sendReply(d, { ticketId: o.ticket_id, text: o.body, sentBy: 'human', userId: m.userId, forMessage: extra ? null : answered, after: extra ? answered : null }));
         }
         // "It was sent": record it so the thread and the numbers are right
         await d.db.tx(async (db) => {

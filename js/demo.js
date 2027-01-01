@@ -94,6 +94,7 @@ window.DemoBackend = (() => {
     if (['tick', 'check', 'retry', 'dismiss'].includes(p.type)) { const a = actions.find((x) => x.id === p.action_id); if (!a) err('Action not found'); a.status = p.type === 'dismiss' ? 'failed' : p.type === 'tick' ? 'done_manual' : 'done'; a.confirmed_at = new Date().toISOString(); unblock(a); return { ok: true, status: a.status, action: a }; }
     const t = find(p.ticket_id);
     if (p.type === 'send_reply' || p.type === 'mark_sent') {
+      if (p.after) { const more = (p.body || '').trim(); if (!more) err('The reply is empty.'); if (stillBlocked(t, more)) err('This reply says something was done, but nothing shows it was done. Do it first, or change the wording.', { blocked: true }); if (t.thread[t.thread.length - 1].id !== p.after) return { ok: true, already: true }; finish(t, more, t.resolution); return { ok: true }; }
       const text = (p.body ?? t.draft).trim(); if (!text) err('The reply is empty.');
       if (stillBlocked(t, text)) err('This reply says something was done, but nothing shows it was done. Do it first, or change the wording.', { blocked: true });
       if (needsAction(t) && !p.no_action) err('Do the refund or cancel first. Then this reply can be sent.', { blocked: true, action_first: true });

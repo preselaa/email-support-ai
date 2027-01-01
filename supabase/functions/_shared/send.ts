@@ -11,7 +11,7 @@ import { event, bad, errText, HttpError } from './util.ts';
 import { firstName, scrub } from './text.ts';
 import { NO_ADDRESS } from './ingest.ts';
 
-export type SendInput = { ticketId: string; text?: string | null; sentBy: 'ai' | 'human'; userId: string | null; teach?: boolean; markOnly?: boolean; noAction?: boolean; forMessage?: string | null };      // forMessage = the customer email the person was looking at
+export type SendInput = { ticketId: string; text?: string | null; sentBy: 'ai' | 'human'; userId: string | null; teach?: boolean; markOnly?: boolean; noAction?: boolean; forMessage?: string | null; after?: string | null };      // after = send one MORE message: the id of the last message on screen      // forMessage = the customer email the person was looking at
 
 /** The plain-code check on the exact text of a reply. Used before sending, and before a pasted-email reply is copied. */
 export async function checkReply(d: Deps, t: Any, text: string) {
@@ -38,12 +38,22 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
   const inbound = msgs.filter((m) => m.direction === 'in');
   const last = inbound[inbound.length - 1];
   if (!last) throw bad('There is no customer email to reply to.');
+  // One more message after we already answered. Its send key is the message it follows, so a double click still sends once.
+  const more = !!i.after;
+  if (more) {
+    if (i.sentBy !== 'human' || t.source === 'paste') throw bad('Only a person can send another message, and only from a connected inbox.');
+    const latest = msgs[msgs.length - 1];
+    const [tried] = await d.db.q<Any>('select 1 from outbox where send_key = $1', [`follow:${t.id}:${i.after}`]);
+    if (!tried && latest.id !== i.after) throw new HttpError(409, 'Something new is on this thread. Nothing was sent. Reload to see it.', { newer: true });
+    if (!tried && latest.direction !== 'out') throw bad('This customer is waiting for a reply. Use the reply box.');
+  }
   // the reply must answer the email the person (or the AI) was looking at, not one that slipped in since
-  const answers = i.forMessage ?? (i.text == null ? t.draft_for_message : null);
+  const answers = more ? i.forMessage : i.forMessage ?? (i.text == null ? t.draft_for_message : null);
   if (answers && answers !== last.id) throw new HttpError(409, NEWER, { newer: true });
 
   // ----- the safety check runs on the EXACT text that would be sent, whoever wrote it -----
-  const check = await checkReply(d, t, text), skip = !!i.noAction && i.sentBy === 'human';
+  // (an extra message skips the "do the refund first" lock: that was decided on the first reply. Saying it was done without proof is still blocked)
+  const check = await checkReply(d, t, text), skip = (!!i.noAction || more) && i.sentBy === 'human';
   const flags = check.flags.filter((f) => !(skip && f.code === 'action_first')), stop = check.stop.filter((f) => !(skip && f.code === 'action_first'));
   if (stop.length && stop.every((f) => f.code === 'action_first')) throw new HttpError(409, stop[0].text, { flags: stop, blocked: true, action_first: true });
   if (stop.length) throw new HttpError(409, stop[0].text, { flags: stop, blocked: true });
@@ -55,14 +65,14 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
 
   const to = t.reply_to_email || t.customer_email;
   if (!to || String(to).startsWith(NO_ADDRESS)) throw bad('There is no email address to answer: it could not be read. Open this email in the inbox itself and reply there.');
-  const sendKey = `reply:${t.id}:${last.id}`;
+  const sendKey = more ? `follow:${t.id}:${i.after}` : `reply:${t.id}:${last.id}`;
   let conn: Any = null, fromEmail = s.support_email;
   if (!paste) {
     [conn] = await d.db.q<Any>(`select * from mail_connections where store_id = $1 and status <> 'disconnected' order by (id = $2) desc, created_at limit 1`, [s.id, t.connection_id]);
     if (!conn) throw bad('No inbox is connected for this store. Connect one on the Connect page.');
     fromEmail = conn.email;
   }
-  const rating = paste ? '' : await ratingLine(d, s, t.id);
+  const rating = paste || more ? '' : await ratingLine(d, s, t.id);
   const messageId = newMessageId(fromEmail, crypto.randomUUID());
   const subject = replySubject(t.subject ?? '');
 
@@ -115,6 +125,13 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
       values ($1, $2, 'out', $3, $4, $5, $6, $7, $8, $9, $10)`, [s.id, t.id, i.sentBy, fromEmail, subject, text, providerMessageId && providerMessageId !== messageId ? providerMessageId : `out:${ob.id}`, messageId, last.message_id_header ?? null, unchanged]);
     // an email that came in while this one was going out keeps the thread open. (The lock makes a new email that is being saved right now go first or wait.)
     await db.q('select id from tickets where id = $1 for update', [t.id]);
+    const who = firstName(t.customer_name ?? '', t.customer_email);
+    // an extra message changes no numbers and teaches nothing: it is only added to the thread
+    if (more) {
+      await db.q('update tickets set updated_at = now() where id = $1', [t.id]);
+      await db.q(`insert into events (store_id, ticket_id, type, title, sub) values ($1, $2, 'sent', $3, 'Another message from you')`, [s.id, t.id, `Email sent to ${who}`]);
+      return;
+    }
     const [newest] = await db.q<Any>(`select id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [t.id]);
     await db.q(`update tickets set first_response_sec = coalesce(first_response_sec, greatest(0, extract(epoch from (now() - created_at))::int)) where id = $1`, [t.id]);
     if (newest.id === last.id) await db.q(`update tickets set status = 'resolved', resolution = $2, resolved_at = now(), ai_draft = $3, urgent = false where id = $1`, [t.id, resolution, text]);
@@ -130,7 +147,6 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
         await db.q('insert into playbook_examples (store_id, category, customer_id, customer_text, reply_text) values ($1, $2, $3, $4, $5)', [s.id, t.category, t.customer_id, scrub(String(last.body), known).slice(0, 2000), scrub(text, known).slice(0, 4000)]);
       }
     }
-    const who = firstName(t.customer_name ?? '', t.customer_email);
     await db.q(`insert into events (store_id, ticket_id, type, title, sub) values ($1, $2, 'sent', $3, $4)`, [s.id, t.id, paste ? `Marked as sent to ${who}` : `Email sent to ${who}`, i.sentBy === 'ai' ? 'Sent by the AI on its own' : unchanged ? 'AI draft, approved by you' : 'Written or edited by you']);
   });
   return { ok: true, unchanged };

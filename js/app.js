@@ -14,6 +14,9 @@
   const statusTag = (t) => { const s = STATUS[t.status]; if (!s) return ''; const label = t.status === 'resolved' ? ({ ai_auto: 'Sent by AI', ai_approved: 'Approved draft', you_edited: 'Edited by you', you_wrote: 'Written by you', skipped: 'Skipped by you' }[t.resolution] || 'Done') : s[2]; return `<span class="tag ${s[0]}"><i data-lucide="${s[1]}"></i>${label}</span>`; };
   const catTag = (t) => { const c = catOf(t.category); return `<span class="tag" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i>${esc(c.name)}</span>`; };
   const lastIn = (t) => [...t.thread].reverse().find((m) => m.from === 'customer');
+  // Who is waiting on whom: the customer wrote last and nobody closed it = they need a reply
+  const replyState = (t) => { if (t.status === 'skipped' || t.resolution === 'skipped') return 'skipped'; const last = t.thread[t.thread.length - 1]; return last?.from === 'us' ? 'replied' : 'needs'; };
+  const replyTag = (t) => ({ needs: '<span class="tag amber"><i data-lucide="reply"></i>Needs reply</span>', replied: '<span class="tag green"><i data-lucide="check"></i>Replied</span>', skipped: `<span class="tag">${esc(t.skipReason || 'Skipped')}</span>` }[replyState(t)]);
   const isBlocked = (t) => (t.flags || []).some((f) => f.level === 'block');
   const flagList = (flags) => (flags || []).length ? `<ul class="flags">${flags.map((f) => `<li class="${f.level === 'block' ? 'block' : 'warn'}"><i data-lucide="${f.level === 'block' ? 'octagon-alert' : 'triangle-alert'}"></i><span>${esc(f.text)}</span></li>`).join('')}</ul>` : '';
 
@@ -118,6 +121,11 @@
     }
     await refreshTicket(t.id); if (demo) await reload(true);
     toast(r.already ? 'That reply was already sent. Nothing was sent twice.' : t.source === 'paste' ? 'Marked as sent' : `Email sent to ${t.customer.first}`, '', 'send'); updateBadges();
+  }
+  async function sendMore(t, text, after) {
+    const r = await B.act({ type: 'send_reply', ticket_id: t.id, body: text, after, for_message: t.lastInId || undefined }).catch((e) => newer(e, t));
+    moreDrafts.delete(t.id); await refreshTicket(t.id); if (demo) await reload(true);
+    toast(r.already ? 'That message was already sent. Nothing was sent twice.' : `Email sent to ${t.customer.first}`, '', 'send'); updateBadges();
   }
   async function skipTicket(t) {
     if (!(await modal({ title: 'Skip this email?', body: 'No reply will be sent. It is counted as skipped, not as answered.', icon: 'x-circle', tone: 'red', confirm: 'Skip email' }))) return false;
@@ -285,7 +293,7 @@
   }
 
   // ---------------- Inbox ----------------
-  const inboxF = { q: '', date: 'all', from: '', to: '', status: 'active', cat: 'all', page: 1, size: 10 };
+  const inboxF = { reply: 'all', q: '', date: 'all', from: '', to: '', status: 'active', cat: 'all', page: 1, size: 10 };
   function pager(el, total, st, rerender) {
     const pages = Math.max(1, Math.ceil(total / st.size)); if (st.page > pages) st.page = pages;
     el.innerHTML = total <= st.size ? '' : `<button class="btn ghost sm" data-p="-1" ${st.page <= 1 ? 'disabled' : ''}><i data-lucide="chevron-left"></i>Prev</button><span>Page ${st.page} of ${pages}</span><button class="btn ghost sm" data-p="1" ${st.page >= pages ? 'disabled' : ''}>Next<i data-lucide="chevron-right"></i></button>`;
@@ -303,7 +311,7 @@
     const bar = $('#inboxFilters');
     if (!bar.dataset.built || bar.dataset.cats !== String(S.cats.length)) {
       bar.dataset.built = 1; bar.dataset.cats = String(S.cats.length);
-      bar.innerHTML = `<div class="search full"><i data-lucide="search"></i><input id="inboxQ" placeholder="Name, email, order #, words…" value="${esc(inboxF.q)}"></div>
+      bar.innerHTML = `<div class="reply-tabs" id="replyTabs"></div><div class="search full"><i data-lucide="search"></i><input id="inboxQ" placeholder="Name, email, order #, words…" value="${esc(inboxF.q)}"></div>
         <div class="filter-row">
           <select id="fDate"><option value="all">All dates</option><option value="today">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="custom">Pick dates…</option></select>
           <select id="fStatus"><option value="active">Everything but skipped</option><option value="pending">Drafts waiting</option><option value="escalated">Needs you</option><option value="open">Working on it</option><option value="resolved">Done</option><option value="skipped">Skipped (auto-replies, bounces…)</option><option value="all">All</option></select>
@@ -316,11 +324,15 @@
     $('#fStatus').value = inboxF.status; $('#customDates').style.display = inboxF.date === 'custom' ? 'flex' : 'none';
     const q = inboxF.q.trim().toLowerCase();
     let pool = S.tickets; if (q.length >= 3 && S.found) { const have = new Set(pool.map((t) => t.id)); pool = [...pool, ...S.found.filter((t) => !have.has(t.id))]; }
-    const list = pool.filter((t) => (inboxF.status === 'all' || (inboxF.status === 'active' ? t.status !== 'skipped' : t.status === inboxF.status)) && (inboxF.cat === 'all' || t.category === inboxF.cat) && inDate(t) &&
+    const base = pool.filter((t) => (inboxF.status === 'all' || (inboxF.status === 'active' ? t.status !== 'skipped' : t.status === inboxF.status)) && (inboxF.cat === 'all' || t.category === inboxF.cat) && inDate(t) &&
       (!q || (t.customer.name + ' ' + t.subject + ' ' + t.order + ' ' + t.customer.email + ' ' + t.product + ' ' + t.thread.map((m) => m.text).join(' ')).toLowerCase().includes(q))).sort((a, b) => b.updated - a.updated);
+    const count = (k) => base.filter((t) => replyState(t) === k).length;
+    $('#replyTabs').innerHTML = [['all', 'All', base.length], ['needs', 'Needs reply', count('needs')], ['replied', 'Replied', count('replied')]].map(([k, l, n]) => `<button class="chip ${inboxF.reply === k ? 'active' : ''}" data-r="${k}">${l} · ${n}</button>`).join('');
+    $$('#replyTabs .chip').forEach((b) => (b.onclick = () => { inboxF.reply = b.dataset.r; inboxF.page = 1; renderInbox(); }));
+    const list = base.filter((t) => inboxF.reply === 'all' || replyState(t) === inboxF.reply);
     $('#inboxCount').textContent = `${list.length} thread${list.length === 1 ? '' : 's'}${S.more ? ' loaded so far' : ''}`;
     pager($('#inboxPager'), list.length, inboxF, renderInbox);
-    $('#ticketList').innerHTML = list.slice((inboxF.page - 1) * inboxF.size, inboxF.page * inboxF.size).map((t) => `<li class="ticket ${S.sel === t.id ? 'active' : ''}" data-id="${esc(t.id)}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${esc(fmtDate(t.updated))}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-tags">${t.status === 'skipped' ? `<span class="tag">${esc(t.skipReason || 'Skipped')}</span>` : catTag(t) + statusTag(t)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}${t.thread.some((m) => m.attachments?.length) ? '<span class="tag"><i data-lucide="paperclip"></i></span>' : ''}</div></li>`).join('')
+    $('#ticketList').innerHTML = list.slice((inboxF.page - 1) * inboxF.size, inboxF.page * inboxF.size).map((t) => { const lm = t.thread[t.thread.length - 1]; return `<li class="ticket ${replyState(t) === 'needs' ? 'needs-reply' : ''} ${S.sel === t.id ? 'active' : ''}" data-id="${esc(t.id)}"><div class="ticket-top"><span class="ticket-name">${esc(t.customer.name)}</span><span class="feed-time">${esc(fmtDate(t.updated))}</span></div><div class="ticket-subj">${esc(t.subject)}</div><div class="ticket-last muted">${lm?.from === 'us' ? 'You: ' : ''}${esc((lm?.text || '').replace(/\s+/g, ' ').slice(0, 90))}</div><div class="ticket-tags">${replyTag(t)}${t.status === 'skipped' ? '' : catTag(t)}${t.thread.length > 1 ? `<span class="tag"><i data-lucide="messages-square"></i>${t.thread.length}</span>` : ''}${t.thread.some((m) => m.attachments?.length) ? '<span class="tag"><i data-lucide="paperclip"></i></span>' : ''}</div></li>`; }).join('')
       || `<li class="empty" style="padding:26px"><i data-lucide="inbox"></i><p>${S.tickets.length ? 'No threads match. Clear the search or change the filters.' : 'No emails yet. Connect an inbox on the Connect page, or try Paste an Email.'}</p></li>`;
     $$('#ticketList .ticket').forEach((el) => (el.onclick = () => { S.sel = el.dataset.id; renderInbox(); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' }); }));
     $('#inboxOlder').innerHTML = S.more ? '<button class="btn ghost sm" id="olderBtn" style="width:100%;justify-content:center;margin-top:8px"><i data-lucide="history"></i>Load older emails</button>' : '';
@@ -331,7 +343,7 @@
   }
 
   // ---------------- Thread detail ----------------
-  const openThreads = new Set();
+  const openThreads = new Set(), moreDrafts = new Map();      // what was typed in "send another" survives a redraw
   function attachmentsHtml(m) {
     if (!m.attachments?.length) return '';
     return `<div class="atts">${m.attachments.map((a) => a.saved ? `<button class="att" data-att="${esc(a.id)}" data-img="${a.isImage ? 1 : ''}"><i data-lucide="${a.isImage ? 'image' : 'file-text'}"></i><span>${esc(a.filename)}</span><small>${Math.max(1, Math.round((a.size || 0) / 1024))} KB</small></button>` : `<span class="att off" title="This file type is not kept, for safety. Only its name is shown."><i data-lucide="file-x"></i><span>${esc(a.filename)}</span><small>not kept</small></span>`).join('')}</div>`;
@@ -339,9 +351,9 @@
   function renderThread(t) {
     const msgs = t.thread, n = msgs.length, fromCust = msgs.filter((m) => m.from === 'customer').length;
     if (!n) return '<p class="muted">No messages.</p>';
-    const last = msgs[n - 1], expanded = openThreads.has(t.id) || n <= 4, waiting = last.from === 'customer' && !['resolved', 'skipped'].includes(t.status);
+    const last = msgs[n - 1], expanded = openThreads.has(t.id) || n <= 4, waiting = replyState(t) === 'needs';
     const summary = `<div class="thread-summary"><div class="ts-item"><i data-lucide="mail"></i><b>${n}</b> message${n === 1 ? '' : 's'}</div><div class="ts-item"><i data-lucide="user"></i>${fromCust} from customer</div><div class="ts-item"><i data-lucide="reply"></i>${n - fromCust} from you</div>
-      <div class="ts-status ${waiting ? 'wait' : 'ok'}"><i data-lucide="${waiting ? 'hourglass' : 'check-circle-2'}"></i>${waiting ? 'Waiting on you' : t.status === 'skipped' ? 'Skipped' : 'Handled'}</div>${n > 4 ? `<button class="ts-toggle" data-thread-toggle="1">${expanded ? 'Collapse' : 'Expand all'}</button>` : ''}</div>`;
+      <div class="ts-status ${waiting ? 'wait' : 'ok'}"><i data-lucide="${waiting ? 'hourglass' : 'check-circle-2'}"></i>${waiting ? 'Needs reply' : t.status === 'skipped' ? 'Skipped' : 'Replied'}</div>${n > 4 ? `<button class="ts-toggle" data-thread-toggle="1">${expanded ? 'Collapse' : 'Expand all'}</button>` : ''}</div>`;
     const who = (m) => (m.from === 'us' ? (m.by === 'ai' ? 'AI · sent on its own' : m.unchanged ? 'You · approved AI draft' : 'You') : esc(t.customer.name));
     const card = (m, i) => `<div class="tmsg ${m.from === 'us' ? 'us' : 'cust'} ${i === n - 1 ? 'latest' : ''}"><div class="tmsg-dot">${m.from === 'us' ? '<i data-lucide="store"></i>' : esc(initials(t.customer.name))}</div>
       <div class="tmsg-card"><div class="tmsg-head"><b>${who(m)}</b>${i === n - 1 ? '<span class="tag blue">Latest</span>' : ''}<span class="tmsg-num">#${i + 1}</span><span class="tmsg-time">${esc(fmtFull(m.time))}</span></div><p>${esc(m.text)}</p>${attachmentsHtml(m)}</div></div>`;
@@ -352,15 +364,20 @@
     if (!t) { root.innerHTML = '<div class="empty"><i data-lucide="mail-open"></i><p>Tap an email to see the whole thread</p></div>'; return; }
     const copyBtn = (v, l) => (v ? `<button class="copy" data-copy="${esc(v)}" data-label="${l}"><span>${esc(v)}</span><i data-lucide="copy"></i></button>` : '');
     const done = ['resolved', 'skipped'].includes(t.status), blockedNow = isBlocked(t), paste = t.source === 'paste';
+    const lastMsg = t.thread[t.thread.length - 1], canSendMore = done && t.status !== 'skipped' && !paste && lastMsg?.from === 'us';
     root.innerHTML = `<div class="thread-head"><h3>${esc(t.subject)}</h3><div class="row gap" style="flex-wrap:wrap;margin-top:6px">${t.status === 'skipped' ? `<span class="tag">${esc(t.skipReason || 'Skipped')}</span>` : catTag(t)}${statusTag(t)}${paste ? '<span class="tag blue"><i data-lucide="clipboard-paste"></i>Pasted</span>' : ''}</div></div>
       ${t.escalateReason && !done ? `<div class="why"><i data-lucide="siren"></i>${esc(t.escalateReason)}</div>` : ''}
       <div class="copy-row">${copyBtn(t.customer.name, 'name')}${copyBtn(t.order ? '#' + t.order : '', 'order number')}${copyBtn(t.customer.email, 'email')}</div>
       <div class="thread-grid"><div>${renderThread(t)}</div><aside>${t.status === 'skipped' ? '' : factsPanel(t)}${t.status === 'skipped' ? '' : `<div class="actions-panel" id="actionsPanel"><button class="btn ghost sm" id="loadActions" style="width:100%;justify-content:center"><i data-lucide="hand"></i>Refund, cancel and to-dos</button></div>`}</aside></div>
-      ${done ? (t.status === 'skipped' ? '<p class="muted" style="margin-top:12px">This email was not answered on purpose. If it does need a reply, press the button.</p><button class="btn ghost sm" id="unskip"><i data-lucide="refresh-cw"></i>Write a draft anyway</button>' : '') : `
+      ${done ? (t.status === 'skipped' ? '<p class="muted" style="margin-top:12px">This email was not answered on purpose. If it does need a reply, press the button.</p><button class="btn ghost sm" id="unskip"><i data-lucide="refresh-cw"></i>Write a draft anyway</button>' : canSendMore ? `<div class="reply-box"><div class="muted" style="font-size:12px;margin-bottom:6px">Replied. Want to add something? Send another message.</div><textarea rows="4" class="reply-edit" id="moreReply" placeholder="Write another message…">${esc(moreDrafts.get(t.id) || '')}</textarea><div class="approval-actions"><button class="btn green" id="moreSend"><i data-lucide="send"></i>Send another</button></div></div>` : '') : `
       <div class="reply-box">${flagList(t.flags)}<div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> ${t.draft ? 'AI draft. Edit it if needed. An edited reply is saved as an example for next time.' : 'No draft yet. Write the reply here.'}</div>
         <textarea rows="8" class="reply-edit" id="detailReply">${esc(t.draft)}</textarea>
         <div class="approval-actions">${paste ? '<button class="btn green" data-d="copy"><i data-lucide="copy"></i>Copy reply</button><button class="btn ghost" data-d="send"><i data-lucide="check"></i>I sent it</button>' : `<button class="btn green" data-d="send"><i data-lucide="send"></i>Send reply</button>`}<button class="btn ghost" data-d="coach"><i data-lucide="message-square-plus"></i>Tell the AI</button><button class="btn ghost" data-d="redraft"><i data-lucide="refresh-cw"></i>New draft</button><button class="btn red" data-d="skip"><i data-lucide="x"></i>Skip</button></div>
         ${blockedNow ? '<p class="muted" style="margin-top:8px"><i data-lucide="info" class="ic"></i> Do the refund, cancel or other step in the Actions box first. The reply unlocks by itself.</p>' : ''}</div>`}`;
+    if ($('#moreSend', root)) {
+      const box = $('#moreReply', root); box.oninput = () => moreDrafts.set(t.id, box.value);
+      $('#moreSend', root).onclick = (e) => { const text = box.value.trim(); if (!text) return toast('Write your message first.', 'red'); armThenSend(e.currentTarget, () => sendMore(t, text, lastMsg.id).then(rerender)); };
+    }
     $$('[data-thread-toggle]', root).forEach((b) => (b.onclick = () => { openThreads.has(t.id) ? openThreads.delete(t.id) : openThreads.add(t.id); rerender(); }));
     $$('[data-att]', root).forEach((b) => (b.onclick = () => openAttachment(b)));
     if ($('#loadActions', root)) { $('#loadActions', root).onclick = () => loadActions(t, rerender); if (t.suggestedAction || blockedNow || (S.data?.todos || []).some((a) => a.ticket_id === t.id)) loadActions(t, rerender); }
@@ -438,10 +455,20 @@
   // ---------------- Live feed ----------------
   const FEED = { received: ['mail', 't-received'], ai: ['brain', 't-ai'], lookup: ['search', 't-lookup'], sent: ['send', 't-sent'], escalated: ['siren', 't-escalated'], draft: ['file-pen-line', 't-draft'], skipped: ['ban', 't-draft'], action: ['mouse-pointer-click', 't-lookup'], error: ['alert-triangle', 't-escalated'], alert: ['bell-ring', 't-escalated'] };
   let feedFilter = 'all';
+  // where a tap on a feed line goes: its email thread, or the screen that fixes it
+  const feedTarget = (f) => (f.ticket_id ? 'ticket:' + f.ticket_id : /inbox (connected|disconnected)/i.test(f.title) ? 'view:connect' : /inbox|could not read/i.test(f.title) ? 'view:health' : /stuck|needs you/i.test(f.title) ? 'view:needs' : /auto-send/i.test(f.title) ? 'view:automations' : '');
+  async function openFeed(target) {
+    const [kind, id] = target.split(':'); if (kind === 'view') return go(id);
+    try { if (!S.tickets.some((t) => t.id === id) && !(await refreshTicket(id))) return toast('That email was deleted.', 'red'); } catch (e) { return fail(e); }
+    S.sel = id; Object.assign(inboxF, { q: '', status: 'all', cat: 'all', date: 'all', reply: 'all' }); S.found = null;
+    const at = S.tickets.slice().sort((a, b) => b.updated - a.updated).findIndex((t) => t.id === id); inboxF.page = Math.floor(Math.max(0, at) / inboxF.size) + 1;
+    delete $('#inboxFilters').dataset.built; go('inbox'); if (innerWidth < 820) $('#ticketDetail').scrollIntoView({ behavior: 'smooth' });
+  }
+  for (const sel of ['#liveFeed', '#miniFeed']) for (const ev of ['click', 'keydown']) $(sel).addEventListener(ev, (e) => { if (ev === 'keydown' && e.key !== 'Enter') return; const li = e.target.closest('[data-feed]'); if (li) openFeed(li.dataset.feed); });
   function renderFeed(sel, limit = 100) {
     const el = $(sel); if (!el) return;
     const items = S.feed.filter((f) => sel === '#miniFeed' || feedFilter === 'all' || f.type === feedFilter || (feedFilter === 'error' && f.type === 'alert')).slice(0, limit);
-    el.innerHTML = items.map((f) => { const [ic, cls] = FEED[f.type] || FEED.lookup; return `<li class="feed-item"><div class="feed-icon ${cls}"><i data-lucide="${ic}"></i></div><div class="feed-body"><div class="feed-title">${esc(f.title)}</div><div class="feed-sub">${esc(f.sub || '')}</div></div><div class="feed-time">${ago(f.created_at)}</div></li>`; }).join('') || '<li class="empty" style="padding:24px"><i data-lucide="radio"></i><p>Nothing yet. Every email and every step will show here as it happens.</p></li>';
+    el.innerHTML = items.map((f) => { const [ic, cls] = FEED[f.type] || FEED.lookup; const to = feedTarget(f); return `<li class="feed-item ${to ? 'go' : ''}" ${to ? `data-feed="${esc(to)}" tabindex="0" role="button"` : ''}><div class="feed-icon ${cls}"><i data-lucide="${ic}"></i></div><div class="feed-body"><div class="feed-title">${esc(f.title)}</div><div class="feed-sub">${esc(f.sub || '')}</div></div><div class="feed-time">${ago(f.created_at)}</div>${to ? '<i data-lucide="chevron-right" class="feed-go"></i>' : ''}</li>`; }).join('') || '<li class="empty" style="padding:24px"><i data-lucide="radio"></i><p>Nothing yet. Every email and every step will show here as it happens.</p></li>';
     icons();
   }
   $$('#feedFilters .chip').forEach((c) => (c.onclick = () => { $$('#feedFilters .chip').forEach((x) => x.classList.remove('active')); c.classList.add('active'); feedFilter = c.dataset.f; renderFeed('#liveFeed'); }));
