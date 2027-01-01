@@ -209,9 +209,9 @@
     $('#approveAll').hidden = !n.drafts.length;
     const sec = (title, ic, html) => (html ? `<h3 class="sec"><i data-lucide="${ic}"></i>${title}</h3>${html}` : '');
     const working = S.tickets.filter((t) => t.status === 'open' && Date.now() - t.updated > 10 * 60000 && !waiting.some((j) => j.ticket_id === t.id) && !stuckJobs.some((j) => j.ticket_id === t.id));
-    const learned = (d.readiness || []).reduce((n, r) => n + r.reviewed, 0), spots = (d.spots || []).filter((c) => !c.verdict && S.tickets.some((t) => t.id === c.ticket_id)).length;
+    const learned = d.learned ?? 0, spots = (d.spots || []).filter((c) => !c.verdict && S.tickets.some((t) => t.id === c.ticket_id)).length;
     el.innerHTML = [
-      learned < 50 && (S.tickets.length || demo) ? `<div class="action-box learn"><i data-lucide="graduation-cap"></i><div style="flex:1"><b>The AI is learning from you: ${learned} of your first 50 replies.</b> Approve, edit, or press "Tell the AI". Nothing sends on its own.<div class="meter"><span style="width:${Math.min(100, learned * 2)}%"></span></div></div></div>` : '',
+      learned < 50 && (S.tickets.length || demo) ? `<div class="action-box learn"><i data-lucide="graduation-cap"></i><div style="flex:1"><b>The AI has learned from ${learned} of your replies.</b> It counts the ones you send here and from your mail app. Aim for 50. Nothing sends on its own.<div class="meter"><span style="width:${Math.min(100, learned * 2)}%"></span></div></div></div>` : '',
       spots && owner() ? `<div class="action-box"><i data-lucide="search-check"></i><div style="flex:1"><b>Weekly check:</b> look at ${spots} sent repl${spots === 1 ? 'y' : 'ies'} to make sure they are still good.</div><button class="btn sm" data-goto="automations">Check</button></div>` : '',
       waiting.length ? `<div class="action-box"><i data-lucide="hourglass"></i><div style="flex:1"><b>${waiting.length} email${waiting.length === 1 ? ' is' : 's are'} saved and waiting</b> because ${esc(waitWhy)}. Nothing is lost.</div><button class="btn ghost sm" data-goto="${waiting.some((j) => j.wait_reason === 'no_ai_key') ? 'connect' : 'settings'}">Fix it</button></div>` : '',
       sec('Urgent', 'siren', n.urgent.map(draftCard).join('')),

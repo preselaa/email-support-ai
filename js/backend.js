@@ -68,11 +68,11 @@ window.LiveBackend = (() => {
   B.stores = async () => must(await sb.from('stores').select('*').order('created_at'));
   B.load = async (storeId) => {
     const q = (t) => sb.from(t).select('*').eq('store_id', storeId);
-    const [pb, tk, st, dv, ev, he, rd, bt, bp, ac, ob, jb, le, sc, qu] = await Promise.all([
+    const [pb, tk, st, dv, ev, he, rd, lc, bt, bp, ac, ob, jb, le, sc, qu] = await Promise.all([
       q('playbook').order('sort'),
       sb.from('tickets').select(TICKET).eq('store_id', storeId).order('updated_at', { ascending: false }).range(0, PAGE - 1),
       q('support_stats').maybeSingle(), q('daily_volume').order('day'), q('events').order('created_at', { ascending: false }).limit(100),
-      q('health').maybeSingle(), q('auto_readiness'), q('analytics_by_type'), q('analytics_by_product').order('emails', { ascending: false }).limit(8),
+      q('health').maybeSingle(), q('auto_readiness'), sb.from('playbook_examples').select('id', { count: 'exact', head: true }).eq('store_id', storeId), q('analytics_by_type'), q('analytics_by_product').order('emails', { ascending: false }).limit(8),
       sb.from('actions').select('id,ticket_id,customer_id,type,status,target_key,amount_cents,currency,note,provider_ref,created_at,confirmed_at').eq('store_id', storeId).in('status', ['todo', 'unknown']).order('created_at'),
       sb.from('outbox').select('id,ticket_id,to_email,subject,body,error,created_at').eq('store_id', storeId).eq('status', 'unknown'),
       sb.from('jobs').select('id,ticket_id,status,wait_reason,last_error,attempts,updated_at').eq('store_id', storeId).in('status', ['stuck', 'waiting']).limit(200),
@@ -86,7 +86,7 @@ window.LiveBackend = (() => {
     if (missing.length) add(await sb.from('tickets').select(TICKET).in('id', missing));
     return {
       playbook: must(pb), tickets: rows.map(mapTicket), more: tk.data.length === PAGE, oldest: tk.data.length ? tk.data[tk.data.length - 1].updated_at : null, stats: must(st), days: must(dv), events: must(ev), health: must(he),
-      readiness: must(rd), byType: must(bt), byProduct: must(bp), todos: must(ac), unsure: must(ob), jobs: must(jb), lessons: must(le), spots: must(sc), quality: must(qu),
+      readiness: must(rd), learned: lc.count ?? 0, byType: must(bt), byProduct: must(bp), todos: must(ac), unsure: must(ob), jobs: must(jb), lessons: must(le), spots: must(sc), quality: must(qu),
     };
   };
   B.loadOlder = async (storeId, beforeISO) => { const d = must(await sb.from('tickets').select(TICKET).eq('store_id', storeId).lt('updated_at', beforeISO).order('updated_at', { ascending: false }).range(0, PAGE - 1)); return { tickets: d.map(mapTicket), more: d.length === PAGE }; };
