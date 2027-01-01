@@ -100,6 +100,7 @@ export type Money = { amount: number; currency: string };   // amount in cents
 export type Charge = {
   orderId: string; createdAt: string | null;
   total: Money | null; refunded: Money | null; refundable: number;   // refundable in cents
+  state: 'paid' | 'scheduled' | 'not_confirmed';      // only 'paid' means the customer's money was really taken
   isMembership: boolean; billingCycle: number | null; shopifyOrderNumber: string | null; chargedBack: boolean;
 };
 

@@ -98,3 +98,4 @@ Every change below was made on the live project one at a time. After each one, a
 - One dropped mail connection no longer raises an alert: only 10 minutes without a working check, or a refused login.
 - Orders and memberships are looked up again when a thread is opened, and by themselves for threads that had none.
 - The Shopify test also reads an order, so it can't say Connected while orders are blocked.
+- A Reign charge counts as paid only with a Shopify order number, a refund or a dispute on it. Others show as planned or not gone through, and can't be refunded.
