@@ -119,7 +119,9 @@ window.DemoBackend = (() => {
   function unblock(a) { tickets.filter((t) => t.customer.id === a.customer_id).forEach((t) => (t.flags = t.flags.filter((f) => f.level !== 'block'))); }
   function finish(t, text, resolution) { t.status = 'resolved'; t.resolution = resolution; t.draft = text; t.urgent = false; t.updated = new Date(); t.thread.push({ id: uid(), from: 'us', by: 'human', text, time: new Date(), attachments: [] }); ev('sent', `Email sent to ${t.customer.first} (demo)`, resolution === 'ai_approved' ? 'AI draft, approved by you' : 'Written or edited by you', t.id); }
 
+  B.actionTotals = async () => [{ type: 'refund', cents: 3999, at: new Date() }, { type: 'cancel_vip', cents: null, at: new Date() }];
   B.admin = async (p) => {
+    if (p.action === 'reign_totals') return { connected: false };
     await wait();
     const err = (m, info = {}) => { const e = new Error(m); e.info = info; throw e; };
     switch (p.action) {

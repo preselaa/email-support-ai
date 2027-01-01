@@ -246,3 +246,15 @@ test('new mail shows up by itself, and what you were typing stays', async () => 
   assert.equal(await page.evaluate(() => document.activeElement.value), 'typing on a card');
   assert.deepEqual(s.errors, []); await s.close();
 });
+
+test('analytics: refunds and cancels can be looked at by day range', async () => {
+  const { page, close } = await open();
+  await page.click('[data-view="analytics"]');
+  await page.waitForSelector('#refundKpis .kpi');
+  for (const id of ['today', 'yesterday', 'week', 'month', 'all']) {
+    await page.click(`#refundRange [data-range="${id}"]`);
+    await page.waitForSelector(`#refundRange [data-range="${id}"][aria-pressed="true"]`);
+    await page.waitForFunction((n) => document.querySelector('#refundKpis .kpi-value')?.textContent === n, id === 'yesterday' ? '0' : '1');
+  }
+  await close();
+});

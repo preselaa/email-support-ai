@@ -93,3 +93,4 @@ Every change below was made on the live project one at a time. After each one, a
 
 - Replies sent from the app did not show in the mail app: the server now adds the missing copy to the Sent folder (never sends anything).
 - If Shopify refuses to show orders, drafts are still written without order details. The screen never shows a draft that was written for an earlier email.
+- Analytics has Today / Yesterday / 7 days / 30 days / All time. Emails: refunds and cancels done or ticked off in the app. Reign: its dashboard totals (New York days, up to 12 months).
