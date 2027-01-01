@@ -117,7 +117,8 @@ export type Facts = {
   customerEmail: string;
   order: OrderFacts | null;
   orderVerified: boolean;
-  orderMismatch: boolean;             // they gave an order number that belongs to a different email
+  orderMismatch: boolean;
+  ordersBlocked?: boolean;             // they gave an order number that belongs to a different email
   membership: ReignFacts | null;
   pastActions: { type: string; status: string; amountCents: number | null; at: string }[];
 };

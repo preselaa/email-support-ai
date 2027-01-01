@@ -28,12 +28,17 @@ export async function findOrder(shopify: Shopify, customerEmail: string, text: s
 }
 
 export async function gatherFacts(d: Deps, creds: Creds, customerId: string, customerEmail: string, text: string, pinnedOrder: OrderFacts | null = null): Promise<Facts> {
-  let pinned = pinnedOrder;
-  if (pinned) {        // an order the owner linked by hand is read again too, so its shipping status is never out of date
-    const shop = shopifyFor(d, creds);
-    if (shop.ready) pinned = (await shop.ordersByNumber(pinned.name)).find((o) => o.id === pinnedOrder!.id) ?? pinned;
+  let order = pinnedOrder, mismatch = false, ordersBlocked = false;
+  const shop = shopifyFor(d, creds);
+  try {
+    if (pinnedOrder) {        // an order the owner linked by hand is read again too, so its shipping status is never out of date
+      if (shop.ready) order = (await shop.ordersByNumber(pinnedOrder.name)).find((o) => o.id === pinnedOrder.id) ?? pinnedOrder;
+    } else ({ order, mismatch } = await findOrder(shop, customerEmail, text));
+  } catch (e) {
+    // Shopify refusing this app will not fix itself by retrying: write the reply without order details. Other errors are retried.
+    if (!/not approved to access|ACCESS_DENIED|access denied/i.test(String((e as Error).message))) throw e;
+    ordersBlocked = true;
   }
-  const { order, mismatch } = pinned ? { order: pinned, mismatch: false } : await findOrder(shopifyFor(d, creds), customerEmail, text);
   let membership: ReignFacts | null = null;
   const reign = reignFor(d, creds);
   if (reign.ready) {
@@ -42,7 +47,7 @@ export async function gatherFacts(d: Deps, creds: Creds, customerId: string, cus
   }
   const past = await d.db.q<Any>(`select type, status, amount_cents, coalesce(confirmed_at, created_at) as at from actions where store_id = $1 and customer_id = $2 and status in ('done','done_manual') order by created_at desc limit 20`, [creds.store.id, customerId]);
   return {
-    customerEmail, order, orderVerified: !!order, orderMismatch: mismatch, membership,
+    customerEmail, order, orderVerified: !!order, orderMismatch: mismatch, ordersBlocked, membership,
     pastActions: past.map((a) => ({ type: a.type, status: a.status, amountCents: a.amount_cents, at: new Date(a.at).toISOString() })),
   };
 }
