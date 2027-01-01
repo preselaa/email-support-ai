@@ -213,7 +213,7 @@ test('bug 18: AI on its own, approved, edited by you and skipped are counted sep
   const s = await one(`select * from support_stats where store_id = $1`, [store]);
   assert.equal(s.ai_auto_today, 0); assert.equal(s.ai_approved_today, 1); assert.equal(s.you_today, 1); assert.equal(s.skipped_today, 1);
   assert.deepEqual((await db.q(`select outcome from draft_reviews order by outcome`)).map((r) => r.outcome), ['edited', 'skipped', 'unchanged']);
-  assert.equal(await count(`select 1 from playbook_examples`), 1, 'the edited reply became an example for next time');
+  assert.equal(await count(`select 1 from playbook_examples`), 2, 'the edited reply and the first approved ones become examples for next time');
 });
 
 test('AI cost is real math and the monthly limit stops spending, without losing email', async () => {

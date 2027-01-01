@@ -149,7 +149,7 @@ test('bug 3: a manual job stays "To do" until it is ticked off', async () => {
   assert.equal(todo.status, 'todo');
   assert.equal((await one(`select status, confirmed_at from actions where type = 'replacement'`)).status, 'todo');
   w.ai.reply = () => ({ category: 'damaged', reply: 'Hi Dana,\n\nWe have sent a free replacement.\n\nPresela Support' });
-  await db.q(`update tickets set ai_draft = 'Hi Dana, we have sent a replacement.'`);
+  await db.q(`update tickets set category = 'damaged', ai_draft = 'Hi Dana, we have sent a replacement.'`);
   await assert.rejects(sendReply(w.deps, { ticketId: ticket, sentBy: 'human', userId: null }), /replacement was sent, but nothing shows/);
   const again = await addTodo(w.deps, { ticketId: ticket, type: 'replacement', userId: null });
   assert.equal(again.already, true, 'no duplicate to-do');

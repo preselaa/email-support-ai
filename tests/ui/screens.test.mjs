@@ -208,3 +208,26 @@ test('auto-send switches are locked until earned, and locked forever for refunds
   assert.match(await text(s.page, '.modal'), /unlocks after 50 approved drafts/);
   await s.close();
 });
+for (const size of ['desktop', 'phone']) test(`teaching, the refund lock and the weekly check work on ${size}`, async () => {
+  const s = await open(size, { prepare: () => { const B = window.DemoBackend; B._reset(); B._inject({ category: 'cancel_vip', subject: 'Lock me', status: 'pending', reply: 'Hi, all set. Bye.', over: { flags: [], suggestedAction: 'cancel_vip' } }); } });
+  await s.go('needs');
+  const card = s.page.locator('.approval', { hasText: 'Lock me' });
+  await card.locator('[data-do="send"]').click(); await card.locator('[data-do="send"]').click();
+  await s.page.waitForSelector('.modal-title:has-text("Nothing was refunded or cancelled yet")');
+  await s.page.click('.modal [data-r="0"]'); await s.page.waitForSelector('.modal-overlay', { state: 'detached' });
+  await card.locator('[data-do="coach"]').click(); await s.page.fill('.modal textarea', 'Say <b>thanks</b>'); await s.page.click('.modal [data-r="1"]');
+  await s.page.waitForFunction(() => [...document.querySelectorAll('.reply-edit')].some((x) => x.value.includes('Say <b>thanks</b>')));
+  await s.go('playbook'); assert.match(await text(s.page, '#lessonList'), /Say <b>thanks<\/b>/);
+  await s.go('automations'); assert.equal(await s.page.locator('.spot').count(), 2);
+  if (SHOTS) await s.page.screenshot({ path: `${SHOTS}/spot-${size}.png` });
+  await s.page.locator('.spot [data-v="good"]').first().click(); await s.page.waitForFunction(() => document.querySelectorAll('.spot').length === 1);
+  await s.go('needs'); if (SHOTS) await s.page.screenshot({ path: `${SHOTS}/needs-${size}.png` });
+  await s.close();
+});
+test('the rating page sends the signed link and the answer, nothing else', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } }), page = await ctx.newPage(); let sent;
+  await page.route(/supabase\.co/, (r) => { sent = r.request().postDataJSON() ?? sent; return r.fulfill({ status: 200, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }, contentType: 'application/json', body: '{"ok":true}' }); });
+  await page.goto(base + 'rate.html#abc.def'); await page.click('[data-v="bad"]'); await page.waitForSelector('h1:has-text("Thank you!")');
+  assert.deepEqual(sent, { action: 'rate', token: 'abc.def', verdict: 'bad' });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/rate.png` }); await ctx.close();
+});

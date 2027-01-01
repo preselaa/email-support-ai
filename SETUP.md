@@ -35,8 +35,9 @@ Setting up a brand-new Supabase project instead? Do every step.
 4. Do the same with [supabase/migrations/002_safe_launch.sql](supabase/migrations/002_safe_launch.sql).
 5. Do the same with [supabase/migrations/003_settings_in_database.sql](supabase/migrations/003_settings_in_database.sql).
 6. Do the same with [supabase/migrations/004_security_fixes.sql](supabase/migrations/004_security_fixes.sql).
+7. Do the same with [supabase/migrations/005_teach_and_check.sql](supabase/migrations/005_teach_and_check.sql).
 
-All four files are safe to run twice. If you ever run the first or second one again, run the fourth one again after it. The second one shuts the old "no login" test mode. The third one makes the app's two secret passwords inside the database and locks them in Supabase's **Vault**. Nobody types them and nobody sees them. The fourth one lets you open your store after login, and clears the warnings from Supabase's own security check.
+All five files are safe to run twice. If you ever run the first or second one again, run the fourth one again after it. The second one shuts the old "no login" test mode. The third one makes the app's two secret passwords inside the database and locks them in Supabase's **Vault**. Nobody types them and nobody sees them. The fourth one lets you open your store after login, and clears the warnings from Supabase's own security check.
 
 ## Step 2. Your login
 

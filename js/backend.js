@@ -18,7 +18,7 @@ window.LiveBackend = (() => {
       id: r.id, storeId: r.store_id, status: r.status, category: r.category || 'product_q', subject: r.subject || '(no subject)', source: r.source || 'mail',
       urgent: !!r.urgent, escalateReason: r.escalate_reason || '', skipReason: r.skip_reason || '', resolution: r.resolution || '',
       confidence: Number(r.confidence ?? 0), sentiment: r.sentiment || 'neutral', draft: r.ai_draft || '', draftOriginal: r.draft_original || '', flags: r.draft_flags || [],
-      facts: r.facts || null, orderVerified: !!r.order_verified, order: r.order_number || '', product: r.product || '', amount: r.amount, suggestedAction: r.suggested_action || '',
+      facts: r.facts || null, orderVerified: !!r.order_verified, order: r.order_number || '', product: r.product || '', amount: r.amount, suggestedAction: r.suggested_action || '', csat: r.csat || '',
       lastInId: [...msgs].reverse().find((m) => m.direction === 'in')?.id || null,       // the email a reply would answer
       time: new Date(r.created_at), updated: new Date(r.updated_at), responseSec: r.first_response_sec || 0,
       customer: { id: r.customers?.id || r.customer_id, name, first: name.split(' ')[0], email, color: colorFor(email || name) },
@@ -68,7 +68,7 @@ window.LiveBackend = (() => {
   B.stores = async () => must(await sb.from('stores').select('*').order('created_at'));
   B.load = async (storeId) => {
     const q = (t) => sb.from(t).select('*').eq('store_id', storeId);
-    const [pb, tk, st, dv, ev, he, rd, bt, bp, ac, ob, jb] = await Promise.all([
+    const [pb, tk, st, dv, ev, he, rd, bt, bp, ac, ob, jb, le, sc, qu] = await Promise.all([
       q('playbook').order('sort'),
       sb.from('tickets').select(TICKET).eq('store_id', storeId).order('updated_at', { ascending: false }).range(0, PAGE - 1),
       q('support_stats').maybeSingle(), q('daily_volume').order('day'), q('events').order('created_at', { ascending: false }).limit(100),
@@ -76,16 +76,17 @@ window.LiveBackend = (() => {
       sb.from('actions').select('id,ticket_id,customer_id,type,status,target_key,amount_cents,currency,note,provider_ref,created_at,confirmed_at').eq('store_id', storeId).in('status', ['todo', 'unknown']).order('created_at'),
       sb.from('outbox').select('id,ticket_id,to_email,subject,body,error,created_at').eq('store_id', storeId).eq('status', 'unknown'),
       sb.from('jobs').select('id,ticket_id,status,wait_reason,last_error,attempts,updated_at').eq('store_id', storeId).in('status', ['stuck', 'waiting']).limit(200),
+      q('lessons').order('created_at'), q('spot_checks').order('week', { ascending: false }).limit(10), q('quality').maybeSingle(),
     ]);
     // The newest 200 threads are not enough: anything that still needs the owner is loaded too, however old it is.
     const rows = must(tk), have = new Set(rows.map((r) => r.id));
     const add = (r) => must(r).forEach((x) => { if (!have.has(x.id)) { have.add(x.id); rows.push(x); } });
     if (rows.length === PAGE) add(await sb.from('tickets').select(TICKET).eq('store_id', storeId).in('status', ['pending', 'escalated', 'open']).order('updated_at', { ascending: false }).limit(500));
-    const missing = [...new Set([...must(ac), ...must(ob), ...must(jb)].map((x) => x.ticket_id).filter((id) => id && !have.has(id)))].slice(0, 100);
+    const missing = [...new Set([...must(ac), ...must(ob), ...must(jb), ...must(sc).filter((c) => !c.verdict)].map((x) => x.ticket_id).filter((id) => id && !have.has(id)))].slice(0, 100);
     if (missing.length) add(await sb.from('tickets').select(TICKET).in('id', missing));
     return {
       playbook: must(pb), tickets: rows.map(mapTicket), more: tk.data.length === PAGE, oldest: tk.data.length ? tk.data[tk.data.length - 1].updated_at : null, stats: must(st), days: must(dv), events: must(ev), health: must(he),
-      readiness: must(rd), byType: must(bt), byProduct: must(bp), todos: must(ac), unsure: must(ob), jobs: must(jb),
+      readiness: must(rd), byType: must(bt), byProduct: must(bp), todos: must(ac), unsure: must(ob), jobs: must(jb), lessons: must(le), spots: must(sc), quality: must(qu),
     };
   };
   B.loadOlder = async (storeId, beforeISO) => { const d = must(await sb.from('tickets').select(TICKET).eq('store_id', storeId).lt('updated_at', beforeISO).order('updated_at', { ascending: false }).range(0, PAGE - 1)); return { tickets: d.map(mapTicket), more: d.length === PAGE }; };

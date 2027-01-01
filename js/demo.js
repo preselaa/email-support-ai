@@ -9,7 +9,10 @@ window.DemoBackend = (() => {
   const CLAIM = /\b(i'?ve|i have|we'?ve|has been|is now|i'?m refunding)\b[^.]{0,40}\b(refund|cancel|updated|replacement)/i;
   const B = { mode: 'demo', enabled: true };
   const store = { id: 'demo', slug: 'demo', name: 'Demo Store', support_email: 'support@demo-store.example', shopify_domain: 'demo-store.myshopify.com', color: '#3b82f6', signature: 'Demo Store Support', tone: 'Friendly & short',
-    rep_hourly_rate: 17, minutes_per_email: 4, paused: false, ai_monthly_limit_usd: 20, auto_daily_cap: 50, thread_daily_cap: 2, retention_days: null, membership_name: 'VIP membership', alert_topic: null, timezone: 'America/Los_Angeles' };
+    rep_hourly_rate: 17, minutes_per_email: 4, paused: false, ai_monthly_limit_usd: 20, auto_daily_cap: 50, thread_daily_cap: 2, retention_days: null, membership_name: 'VIP membership', alert_topic: null, timezone: 'America/Los_Angeles', csat_on: false };
+  let lessons = [], spots = null;
+  const MONEY = ['refund', 'refund_last_charge', 'cancel_vip'];
+  const needsAction = (t) => MONEY.includes(t.suggestedAction) && !actions.some((a) => a.customer_id === t.customer.id && MONEY.includes(a.type) && ['done', 'done_manual'].includes(a.status));
   let playbook, tickets, events = [], actions = [], listeners = [], timer = null;
 
   function build() {
@@ -68,6 +71,8 @@ window.DemoBackend = (() => {
       health: { last_mail_check: new Date().toISOString(), mail_errors: 0, stuck_jobs: 0, waiting_jobs: 0, queued_jobs: 0, unsure_sends: 0, unsure_actions: 0, errors_24h: 0 },
       readiness: playbook.map((p) => ({ category: p.id, reviewed: p.id === 'tracking' ? 37 : p.id === 'product_q' ? 12 : 4, unchanged: p.id === 'tracking' ? 35 : p.id === 'product_q' ? 11 : 3 })),
       byType, byProduct: Object.entries(pc).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([product, emails]) => ({ product, emails })),
+      lessons: lessons.slice(), spots: (spots ??= tickets.filter((t) => t.status === 'resolved' && t.thread.some((m) => m.from === 'us')).slice(0, 2).map((t) => ({ id: uid(), ticket_id: t.id, message_id: t.thread.find((m) => m.from === 'us').id, verdict: null }))),
+      quality: { csat_good_30d: 0, csat_bad_30d: 0, spot_good_30d: spots.filter((c) => c.verdict === 'good').length, spot_bad_30d: spots.filter((c) => c.verdict === 'bad').length },
       todos: actions.filter((a) => ['todo', 'unknown'].includes(a.status)), unsure: [], jobs: [] };
   };
   B.loadOlder = async () => ({ tickets: [], more: false });
@@ -91,11 +96,12 @@ window.DemoBackend = (() => {
     if (p.type === 'send_reply' || p.type === 'mark_sent') {
       const text = (p.body ?? t.draft).trim(); if (!text) err('The reply is empty.');
       if (stillBlocked(t, text)) err('This reply says something was done, but nothing shows it was done. Do it first, or change the wording.', { blocked: true });
+      if (needsAction(t) && !p.no_action) err('Do the refund or cancel first. Then this reply can be sent.', { blocked: true, action_first: true });
       finish(t, text, text === t.draftOriginal ? 'ai_approved' : 'you_edited'); return { ok: true, unchanged: text === t.draftOriginal };
     }
     if (p.type === 'check_reply') { const b = stillBlocked(t, p.body || ''); return { ok: true, blocked: b, flags: b ? [{ code: 'claim', level: 'block', text: 'This reply says something was done, but nothing shows it was done. Do it first, or change the wording.' }] : [] }; }
     if (p.type === 'skip') { t.status = 'resolved'; t.resolution = 'skipped'; t.updated = new Date(); ev('draft', 'Skipped by you', 'No reply was sent', t.id); return { ok: true }; }
-    if (p.type === 'redraft') { t.status = 'pending'; return { ok: true, drafted: true, note: null }; }
+    if (p.type === 'redraft') { t.status = 'pending'; let lesson = null; if (p.instruction) { t.draft = `${t.draftOriginal}\n\n(DEMO) The real AI would rewrite this the way you said: "${p.instruction}"`; if (p.remember !== 'no') lessons.push((lesson = { id: uid(), text: p.instruction, category: p.remember === 'type' ? t.category : null })); } return { ok: true, drafted: true, note: null, lesson }; }
     if (p.type === 'action_preview') return { ok: true, customer_email: t.customer.email, suggested: t.suggestedAction, order: t.facts.order, reign: { connected: true, sandbox: true, error: null }, shopify: { connected: true }, membership: t.facts.membership, actions: actions.filter((a) => a.customer_id === t.customer.id) };
     const add = (type, extra) => { const a = { id: uid(), ticket_id: t.id, customer_id: t.customer.id, type, status: 'done', created_at: new Date().toISOString(), confirmed_at: new Date().toISOString(), ...extra }; actions.unshift(a); return a; };
     if (p.type === 'refund') { const c = t.facts.membership.charges.find((x) => x.orderId === p.reign_order_id); if (!c) err('That charge does not belong to this customer.'); if (p.amount_cents > c.refundable) err(`The most that can still be refunded on this charge is $${(c.refundable / 100).toFixed(2)}.`);
@@ -121,9 +127,12 @@ window.DemoBackend = (() => {
       case 'set_paused': store.paused = !!p.paused; return { ok: true };
       case 'save_settings': Object.assign(store, p.settings); return { ok: true, store };
       case 'save_playbook': { const it = p.item; let row = playbook.find((x) => x.id === it.id);
-        if (it.mode === 'auto' && row && row.mode !== 'auto') { if (row.action_type || ['refund', 'cancel_vip', 'unknown_charge', 'never_signed_up', 'multi_refund', 'chargeback'].includes(row.id)) err(`"${row.name}" can never send on its own. Refunds, cancels, charge questions, chargebacks and anything with an action always need you.`); err(`Not yet. Auto-send unlocks after 50 approved drafts with at least 90% sent unchanged.`); }
+        if (it.mode === 'auto' && row && row.mode !== 'auto') { if (row.action_type || ['refund', 'cancel_vip', 'unknown_charge', 'never_signed_up', 'multi_refund', 'chargeback'].includes(row.id)) err(`"${row.name}" can never send on its own. Refunds, cancels, charge questions, chargebacks and anything with an action always need you.`); err(`Not yet. Auto-send unlocks after 50 approved drafts with at least 92% sent unchanged.`); }
         if (!row) { row = { store_id: 'demo', id: (it.name || 'type').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40), sort: playbook.length, icon: 'tag', color: '#8b5cf6', mode: 'draft', rule: '', example: '', action_type: null, custom: true }; playbook.push(row); }
         Object.assign(row, { name: it.name ?? row.name, rule: it.rule ?? row.rule, example: it.example ?? row.example, mode: it.mode ?? row.mode }); return { ok: true, item: row }; }
+      case 'add_lesson': lessons.push({ id: uid(), text: p.text, category: p.category || null }); return { ok: true };
+      case 'delete_lesson': lessons = lessons.filter((l) => l.id !== p.lesson_id); return { ok: true };
+      case 'spot_check': { const c = spots.find((x) => x.id === p.check_id); c.verdict = p.verdict; if (p.note) lessons.push({ id: uid(), text: p.note, category: null }); return { ok: true, stopped: null }; }
       case 'delete_playbook': playbook = playbook.filter((x) => x.id !== p.playbook_id || !x.custom); return { ok: true };
       case 'undo_playbook': err('There is nothing to undo.');
       case 'test_rule': return { ok: true, draft: 'Hi there,\n\n(DEMO) This is where the reply written with your edited rule would show.\n\nDemo Store Support', category: p.item?.id, confidence: 0.9, flags: [], note: 'This was only a test. Nothing was saved or sent.' };
@@ -137,8 +146,8 @@ window.DemoBackend = (() => {
     }
   };
   B._inject = (o) => { if (!tickets) build(); const t = norm({ ...D.makeTicket(0), ...o }); Object.assign(t, o.over || {}); tickets.unshift(t); return t; };       // used by the screen tests
-  B._reset = () => { tickets = null; actions = []; build(); };
+  B._reset = () => { tickets = null; actions = []; lessons = []; spots = null; build(); };
   B._event = (type, title, sub) => { if (!tickets) build(); return ev(type, title, sub); };
-  B._empty = () => { build(); tickets = []; events = []; actions = []; D.days.forEach((d) => { d.automated = 0; d.manual = 0; }); };
+  B._empty = () => { build(); tickets = []; events = []; actions = []; spots = []; D.days.forEach((d) => { d.automated = 0; d.manual = 0; }); };
   return B;
 })();
