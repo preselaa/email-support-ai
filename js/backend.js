@@ -64,6 +64,8 @@ window.LiveBackend = (() => {
   B.admin = (body) => call('store-admin', body);
   B.act = (body) => call('take-action', body);
   B.checkNow = (storeId) => call('process-inbox', { store_id: storeId });
+  B.actionTotals = async (storeId) => must(await sb.from('actions').select('type,amount_cents,confirmed_at,created_at').eq('store_id', storeId).in('type', ['refund', 'refund_last_charge', 'cancel_vip']).in('status', ['done', 'done_manual']).order('created_at', { ascending: false }).limit(1000))
+    .map((a) => ({ type: a.type, cents: a.amount_cents, at: new Date(a.confirmed_at || a.created_at) }));
   B.whoami = () => B.admin({ action: 'whoami' });
 
   // ----- reading -----

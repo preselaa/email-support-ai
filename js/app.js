@@ -590,14 +590,44 @@
       <div class="saving-row"><span>× hourly rate</span><b>$${esc(st.rep_hourly_rate ?? 17)}/h</b></div><div class="saving-row"><span>− real AI cost (30 days)</span><b>$${Number(s.ai_cost_30d || 0).toFixed(2)}</b></div></div>`;
     renderFeed('#miniFeed', 7);
   }
+  // ---------------- Refunds and cancels by day range ----------------
+  const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'Last 7 days'], ['month', 'Last 30 days'], ['all', 'All time']];
+  let refundRange = 'today', refundSeq = 0; const reignCache = new Map();
+  function rangeBounds(r) {          // your own calendar days
+    const day = (back) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return d; };
+    if (r === 'all') return [new Date(0), day(-1)];
+    if (r === 'yesterday') return [day(1), day(0)];
+    return [day(r === 'week' ? 6 : r === 'month' ? 29 : 0), day(-1)];
+  }
+  async function renderRefunds() {
+    const box = $('#refundKpis'), seq = ++refundSeq, range = refundRange, store = S.store?.id;
+    $('#refundRange').innerHTML = RANGES.map(([id, label]) => `<button class="btn sm ${id === range ? '' : 'ghost'}" data-range="${id}" aria-pressed="${id === range}">${label}</button>`).join('');
+    $$('#refundRange [data-range]').forEach((b) => { b.onclick = () => { refundRange = b.dataset.range; renderRefunds(); }; });
+    const key = store + range; let cached = reignCache.get(key);
+    if (!cached || Date.now() - cached.at > 60000) { cached = { at: Date.now(), p: B.admin({ action: 'reign_totals', store_id: store, range }).catch((e) => ({ connected: true, error: e.message })) }; reignCache.set(key, cached); }
+    let mine, reign;
+    try { [mine, reign] = await Promise.all([B.actionTotals(store), cached.p]); } catch (e) { $('#refundNote').textContent = 'Could not load these numbers: ' + e.message; return; }
+    if (seq !== refundSeq || store !== S.store?.id) return;       // a newer pick is already on its way
+    const [from, to] = rangeBounds(range), inside = mine.filter((a) => a.at >= from && a.at < to);
+    const refunds = inside.filter((a) => a.type !== 'cancel_vip'), cancels = inside.filter((a) => a.type === 'cancel_vip');
+    const cents = refunds.reduce((n, a) => n + (a.cents || 0), 0), unknown = refunds.filter((a) => !a.cents).length;
+    const totals = reign.connected && !reign.error;
+    box.innerHTML = kpi('Refunded through emails', String(refunds.length), 'rotate-ccw', '#06b6d4', usd(cents) + (unknown ? ` · ${unknown} with no amount saved` : ''))
+      + kpi('Cancelled through emails', String(cancels.length), 'crown', '#a855f7')
+      + (totals ? kpi('All refunds in Reign', usd(reign.refundCents), 'badge-dollar-sign', '#f59e0b') + kpi('All cancels in Reign', String(reign.cancelled), 'user-x', '#ef4444') : '');
+    $('#refundNote').textContent = !reign.connected ? 'Connect Reign on the Connect page to also see every refund and cancel in Reign.'
+      : reign.error ? 'Reign did not answer: ' + reign.error : `Reign numbers count New York days${range === 'all' ? ', up to the last 12 months' : ''}.`;
+    icons();
+  }
+
   function renderAnalytics() {
     const s = S.data?.stats || {}, bt = (S.data?.byType || []).slice().sort((a, b) => b.emails - a.emails);
     const tot = bt.reduce((n, x) => n + x.emails, 0), ai = bt.reduce((n, x) => n + x.ai_auto + x.ai_approved, 0), you = bt.reduce((n, x) => n + x.you, 0);
-    $('#kpis2').innerHTML = kpi('Replies sent (30 days)', s.replies_30d ?? 0, 'send', '#3b82f6') + kpi('Went out as the AI wrote it', pct(ai, ai + you), 'bot', '#22c55e', `${ai} of ${ai + you} replies`) + kpi('Refunds (30 days)', `${s.refunds_30d ?? 0} · ${usd(s.refund_cents_30d || 0)}`, 'rotate-ccw', '#06b6d4', 'confirmed only')
-      + kpi('Memberships cancelled', s.vip_cancels_30d ?? 0, 'crown', '#a855f7', 'confirmed only') + kpi('AI cost this month', '$' + Number(s.ai_cost_month || 0).toFixed(2), 'coins', '#f59e0b', `limit $${esc(S.store?.ai_monthly_limit_usd ?? 20)}`) + kpi('AI cost today', '$' + Number(s.ai_cost_today || 0).toFixed(2), 'coins', '#ef4444');
+    $('#kpis2').innerHTML = kpi('Replies sent (30 days)', s.replies_30d ?? 0, 'send', '#3b82f6') + kpi('Went out as the AI wrote it', pct(ai, ai + you), 'bot', '#22c55e', `${ai} of ${ai + you} replies`) + kpi('AI cost this month', '$' + Number(s.ai_cost_month || 0).toFixed(2), 'coins', '#f59e0b', `limit $${esc(S.store?.ai_monthly_limit_usd ?? 20)}`) + kpi('AI cost today', '$' + Number(s.ai_cost_today || 0).toFixed(2), 'coins', '#ef4444');
     const sec = (n) => (n ? (n < 120 ? n + 's' : n < 7200 ? Math.round(n / 60) + ' min' : Math.round(n / 3600) + ' h') : '—');
     $('#issueTable').innerHTML = bt.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Email type</th><th>Emails</th><th>Share</th><th>AI alone</th><th>Approved</th><th>By you</th><th>Skipped</th><th>Avg first reply</th></tr></thead><tbody>${bt.map((x) => { const c = catOf(x.category); return `<tr><td><span class="tag" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i>${esc(c.name)}</span></td><td><b>${x.emails}</b></td><td>${pct(x.emails, tot)}</td><td>${x.ai_auto}</td><td>${x.ai_approved}</td><td>${x.you}</td><td>${x.skipped}</td><td>${sec(x.avg_response_sec)}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty" style="padding:30px"><i data-lucide="bar-chart-3"></i><p>No emails in the last 30 days yet. Numbers appear here once real emails come in.</p></div>';
     volumeChart('dailyChart'); productBars('#productBars2');
+    renderRefunds();
   }
 
   // ---------------- Setup: status, checklist, connect, health ----------------

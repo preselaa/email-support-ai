@@ -36,6 +36,14 @@ const PLAIN: Record<string, string> = {
   NETWORK: 'Reign could not be reached, so it is not known whether it went through.',
 };
 
+/** Reign counts in New York calendar days, and one request may cover at most 365 days. */
+export function totalsRange(range: string, now: Date): { from: string; to: string } {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const back = (n: number) => new Date(Date.parse(today + 'T12:00:00Z') - n * 86_400_000).toISOString().slice(0, 10);
+  if (range === 'yesterday') return { from: back(1), to: back(1) };
+  return { from: back(range === 'week' ? 6 : range === 'month' ? 29 : range === 'all' ? 365 : 0), to: today };
+}
+
 const cents = (m: Any): number => (m && typeof m.amount === 'number' ? m.amount : 0);
 
 export class Reign {
@@ -87,6 +95,13 @@ export class Reign {
     if (m.scopes.includes('write')) throw new Error('This key has the wide "write" permission. For safety, make a new key with only read, refunds and subscriptions ticked.');
     if (missing.length) throw new Error(`Connected, but the key is missing: ${missing.join(', ')}. Make a new key with read, refunds and subscriptions ticked.`);
     return `Connected to Reign (${m.mode === 'test' ? 'SANDBOX, no real money' : 'live'}). Permissions: ${m.scopes.join(', ')}.`;
+  }
+
+  /** Reign's own totals for those days: money refunded and subscriptions cancelled, everywhere (not only through emails). */
+  async totals(from: string, to: string): Promise<{ refundCents: number; cancelled: number }> {
+    const q = `?from=${from}&to=${to}`;
+    const [r, s] = await Promise.all([this.call('GET', '/v1/dashboard/refunds' + q), this.call('GET', '/v1/dashboard/subscribers' + q)]);
+    return { refundCents: cents(r?.totalRefundAmount), cancelled: Number(s?.cancelledSubscriptions ?? 0) };
   }
 
   /** The customer with exactly this email (Reign's search is "contains", so it is filtered again here). */

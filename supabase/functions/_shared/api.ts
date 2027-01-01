@@ -6,7 +6,7 @@ import { HttpError, bad, errText, event, alertOwner } from './util.ts';
 import { loadCreds, saveCredential, clearCredential, connectionStatus } from './creds.ts';
 import { open, seal, signState } from './crypto.ts';
 import { Shopify } from './shopify.ts';
-import { Reign } from './reign.ts';
+import { Reign, totalsRange } from './reign.ts';
 import { pingAI } from './ai.ts';
 import { imapConfigFor, safeCustom, PRESETS } from './mail/imap.ts';
 import { googleAuthUrl } from './mail/google.ts';
@@ -249,6 +249,14 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         throw bad('Unknown service.');
       }
       case 'retry_stuck': { await member(); const n = await retryStuck(d, p.store_id); return ok({ retried: n, jobs: (await tick(d, p.store_id, 25_000)).jobs }); }
+      case 'reign_totals': {
+        await member();
+        const r = reignFor(d, await loadCreds(d, p.store_id));
+        if (!r.ready) return ok({ connected: false });
+        const days = totalsRange(String(p.range), d.now());
+        try { return ok({ connected: true, ...days, ...(await r.totals(days.from, days.to)) }); }
+        catch (e) { return ok({ connected: true, error: errText(e) }); }
+      }
       case 'clear_keys': { await member(true); if (!['shopify', 'reign', 'ai'].includes(p.service)) throw bad('Unknown service.'); await clearCredential(d, p.store_id, p.service); return ok(); }
 
       case 'test': {
