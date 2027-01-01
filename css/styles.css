@@ -491,3 +491,5 @@ li.empty { list-style: none; }
 .feed-item.go { cursor: pointer; }
 .feed-item.go:hover, .feed-item.go:focus-visible { border-color: rgba(59,130,246,.5); }
 .feed-go { width: 14px; height: 14px; color: var(--muted); align-self: center; flex-shrink: 0; }
+.brand-logo { flex-shrink: 0; color: #fff; }
+.brand-logo .bot { width: 32px; height: 32px; }
