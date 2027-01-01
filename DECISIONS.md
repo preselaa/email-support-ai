@@ -90,3 +90,5 @@ Every change below was made on the live project one at a time. After each one, a
 - A refresh returns to the same screen and email (kept for that browser tab only).
 - Replies sent from the owner's own mail app are read from the Sent folder (read only, IMAP inboxes). They mark the thread answered and become examples, scrubbed of names, addresses and amounts. The first time, up to the last 500 sent emails are read. Only replies to a real customer email count. They do not count toward unlocking auto-send.
 - Tapping a Live Feed line opens its email, or the screen that fixes the problem.
+
+- Replies sent from the app did not show in the mail app: the server now adds the missing copy to the Sent folder (never sends anything).
