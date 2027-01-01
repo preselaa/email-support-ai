@@ -482,3 +482,10 @@ li.empty { list-style: none; }
 .meter span { display: block; height: 100%; border-radius: 6px; background: #22c55e; }
 .spot { border-top: 1px solid rgba(148, 163, 184, .18); padding: 12px 0; }
 .spot .msg { margin: 8px 0 0; }
+
+.reply-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.ticket.needs-reply { border-left: 3px solid var(--amber); }
+.ticket-last { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.feed-item.go { cursor: pointer; }
+.feed-item.go:hover, .feed-item.go:focus-visible { border-color: rgba(59,130,246,.5); }
+.feed-go { width: 14px; height: 14px; color: var(--muted); align-self: center; flex-shrink: 0; }
