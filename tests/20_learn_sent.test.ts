@@ -19,7 +19,7 @@ before(async () => {
   imap = hoodiecrow({ plugins: ['ID', 'UIDPLUS', 'LITERALPLUS'], storage: {
     INBOX: { messages: [{ raw: mail('Omar Reed <omar@example.com>', ME, 'Where is my order', '<q-old@x>', 'Hi, where is my order? It has been a week.') }] },
     '': { folders: { Sent: { messages: [
-      { raw: mail(ME, 'omar@example.com', 'Re: Where is my order', '<a-old@x>', 'Hi Omar,\r\n\r\nSo sorry for the wait! I am checking the tracking right now.\r\n\r\nPresela Support', '<q-old@x>') },
+      { raw: mail(ME, 'omar@example.com', 'Re: Where is my order', '<a-old@x>', 'Hi Ommie,\r\n\r\nSo sorry for the wait! I am checking the tracking right now.\r\n\r\nPresela Support', '<q-old@x>') },
       { raw: mail(ME, 'supplier@factory.example', 'Quote please', '<new@x>', 'Can you send me a price for 500 units of the mug?') },
     ] } } } } });
   await new Promise<void>((r) => imap.listen(0, () => r()));
@@ -35,7 +35,7 @@ test('old replies are learned once, with names removed; an email the owner start
   const ex = await db.q<any>('select category, customer_text, reply_text from playbook_examples');
   assert.equal(ex.length, 1);
   assert.equal(ex[0].category, 'tracking');
-  assert.match(ex[0].reply_text, /checking the tracking/); assert.doesNotMatch(ex[0].reply_text + ex[0].customer_text, /Omar/);
+  assert.match(ex[0].reply_text, /checking the tracking/); assert.doesNotMatch(ex[0].reply_text + ex[0].customer_text, /Omar|Ommie/);
 });
 
 test('a reply from the mail app marks the thread answered and is learned', async () => {
