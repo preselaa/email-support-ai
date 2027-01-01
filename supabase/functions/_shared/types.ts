@@ -49,6 +49,9 @@ export type InEmail = {
   attachments: Attachment[];
 };
 
+// an email from the Sent folder, with the one it answers when that is still in the inbox or archive
+export type SentEmail = InEmail & { answered: InEmail | null };
+
 export type OutMail = {
   from: { email: string; name: string };
   to: { email: string; name?: string };
@@ -68,6 +71,7 @@ export interface MailPlug {
   /** First cursor for a new connection: "start here", so only mail that arrives later is read. */
   startCursor(since: Date | null): Promise<Any>;
   fetchNew(cursor: Any, limit: number): Promise<FetchResult>;
+  fetchSent?(cursor: Any, limit: number): Promise<{ emails: SentEmail[]; cursor: Any }>;      // read only. Only the IMAP plug has it so far
   fetchThread(ref: { providerThreadId: string | null; messageId: string | null }): Promise<InEmail[]>;
   send(mail: OutMail): Promise<{ providerMessageId: string | null }>;
   disconnect(): Promise<void>;

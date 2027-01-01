@@ -88,4 +88,5 @@ Every change below was made on the live project one at a time. After each one, a
 - An extra message skips the "refund or cancel first" lock (that was decided on the first reply), but it still cannot claim a refund or cancel that has no proof. It changes no stats and teaches nothing.
 - While the page is open and visible, it asks the server to check the inbox every 20 seconds, then redraws only what changed.
 - A refresh returns to the same screen and email (kept for that browser tab only).
+- Replies sent from the owner's own mail app are read from the Sent folder (read only, IMAP inboxes). They mark the thread answered and become examples, scrubbed of names, addresses and amounts. The first time, up to the last 500 sent emails are read. Only replies to a real customer email count. They do not count toward unlocking auto-send.
 - Tapping a Live Feed line opens its email, or the screen that fixes the problem.
