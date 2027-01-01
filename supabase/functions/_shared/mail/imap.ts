@@ -1,6 +1,6 @@
 // The general plug: IMAP to read, SMTP to send. Works for Yahoo, AOL, Zoho, Fastmail, GMX, Gmail with an app password, and most others.
 // It never deletes, moves or marks anything as read: the inbox is opened read-only, and emails are fetched with PEEK.
-import type { MailPlug, InEmail, OutMail, FetchResult, Any } from '../types.ts';
+import type { MailPlug, InEmail, OutMail, FetchResult, SentEmail, Any } from '../types.ts';
 import { parseRaw, buildMime } from './mime.ts';
 
 export type ImapConfig = {
@@ -142,6 +142,34 @@ export class ImapSmtp implements MailPlug {
       }
       emails.sort((a, b) => Number(a.providerId.split(':')[2]) - Number(b.providerId.split(':')[2]));
       return { emails, cursor: { uidValidity, lastUid: take.length ? take[take.length - 1] : last, at }, more: all.length > take.length };
+    });
+  }
+
+  /** What the owner sent from their own mail app. The first time, the last few hundred emails are read too, to learn from. */
+  async fetchSent(cursor: Any, limit: number): Promise<{ emails: SentEmail[]; cursor: Any }> {
+    return this.withInbox(async (c) => {
+      const boxes: Any[] = await c.list();
+      const find = (use: string, name: RegExp) => (boxes.find((b) => b.specialUse === use) ?? boxes.find((b) => name.test(b.path)))?.path as string | undefined;
+      const sent = find('\\Sent', /^(inbox[./])?sent( items| messages| mail)?$/i);
+      if (!sent) return { emails: [], cursor };
+      await c.mailboxOpen(sent, { readOnly: true });
+      const uidValidity = String(c.mailbox.uidValidity);
+      const last = cursor?.uidValidity === uidValidity ? Number(cursor.lastUid) : Math.max(0, Number(c.mailbox.uidNext ?? 1) - 1 - 500);
+      const take: number[] = (((await c.search({ uid: `${last + 1}:*` }, { uid: true })) || []) as number[]).filter((u) => u > last).sort((a, b) => a - b).slice(0, limit);
+      const emails: SentEmail[] = [];
+      if (take.length) for await (const msg of c.fetch(take, { uid: true, source: true, internalDate: true }, { uid: true }))
+        emails.push({ ...(await parseRaw(new Uint8Array(msg.source), `imap:${uidValidity}:${msg.uid}`, null, msg.internalDate ? new Date(msg.internalDate) : new Date())), answered: null });
+      // the emails these answer
+      for (const box of ['INBOX', find('\\Archive', /^(inbox[./])?archive$/i)]) {
+        const want = emails.filter((e) => e.inReplyTo && !e.answered);
+        if (!box || !want.length) continue;
+        await c.mailboxOpen(box, { readOnly: true });
+        for (const e of want) {
+          const [uid]: number[] = (await c.search({ header: { 'message-id': e.inReplyTo } }, { uid: true })) || [];
+          if (uid) for await (const msg of c.fetch([uid], { uid: true, source: true }, { uid: true })) e.answered = await parseRaw(new Uint8Array(msg.source), `imap:q:${msg.uid}`);
+        }
+      }
+      return { emails, cursor: { uidValidity, lastUid: take.length ? take[take.length - 1] : last } };
     });
   }
 

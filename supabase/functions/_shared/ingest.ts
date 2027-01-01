@@ -6,6 +6,7 @@ import { cleanLine, storable } from './text.ts';
 import { quickCategory } from './ai.ts';
 import { open, seal } from './crypto.ts';
 import { event, alertOwner, errText } from './util.ts';
+import { learnSent } from './sent.ts';
 
 const SAFE_TYPES = /^(image\/(jpeg|png|gif|webp|heic|heif)|application\/pdf|text\/plain)$/;
 const IMAGE = /^image\/(jpeg|png|gif|webp)$/;      // only these are ever shown inline. Never SVG or HTML
@@ -161,6 +162,9 @@ export async function pollConnection(d: Deps, connId: string, budgetMs = 40_000)
       if (!still.length) break;
       if (!r.more || d.now().getTime() - started > budgetMs) break;
     }
+    // after the inbox, so the email being answered is already here. A problem with the Sent folder never stops new mail.
+    await learnSent(d, store, conn.id, plug, [...new Set([store.support_email, ...ownEmails].filter(Boolean).map((x: string) => x.toLowerCase()))])
+      .catch((e) => console.error('sent folder:', errText(e)));
     await keepSignIn();
     await d.db.q(`update mail_connections set status = case when status = 'disconnected' then status else 'active' end, last_ok_at = now(), last_error = null, poll_locked_until = null where id = $1`, [connId]);
     return out;
