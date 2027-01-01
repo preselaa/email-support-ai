@@ -164,7 +164,7 @@ test('bug 22: a new email type is saved in the database, can be tested on an old
   assert.doesNotMatch(undone.body.item.rule, /NEW RULE/);
 });
 
-test('auto-send stays locked until 50 approved drafts with 90% unchanged, and some types can never be auto', async () => {
+test('auto-send stays locked until 50 approved drafts with 92% unchanged, and some types can never be auto', async () => {
   const early = await admin('james', { action: 'save_playbook', store_id: store, item: { id: 'tracking', mode: 'auto' } });
   assert.equal(early.status, 400); assert.match(early.body.error, /unlocks after 50 approved drafts/);
   for (let i = 0; i < 50; i++) await db.q(`insert into draft_reviews (store_id, category, outcome) values ($1, 'tracking', $2)`, [store, i < 44 ? 'unchanged' : 'edited']);

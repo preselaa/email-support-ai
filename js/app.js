@@ -109,13 +109,32 @@
     } catch (e) { fail(e); }
   }
   async function sendTicket(t, text, opts = {}) {
-    const r = await B.act({ type: t.source === 'paste' ? 'mark_sent' : 'send_reply', ticket_id: t.id, body: text, teach: !!opts.teach, for_message: t.lastInId || undefined }).catch((e) => newer(e, t));
+    let r;
+    try { r = await B.act({ type: t.source === 'paste' ? 'mark_sent' : 'send_reply', ticket_id: t.id, body: text, teach: !!opts.teach, no_action: !!opts.noAction, for_message: t.lastInId || undefined }); }
+    catch (e) {
+      if (!e.info?.action_first) return newer(e, t);
+      if (!(await modal({ title: 'Nothing was refunded or cancelled yet', body: 'This customer asked for a refund or a cancel. Go back and do that first. Only send now if this reply needs no refund or cancel, like a question or a no.', icon: 'hand', tone: 'amber', confirm: 'No action needed, send it', cancel: 'Go back' }))) return;
+      return sendTicket(t, text, { ...opts, noAction: true });
+    }
     await refreshTicket(t.id); if (demo) await reload(true);
     toast(r.already ? 'That reply was already sent. Nothing was sent twice.' : t.source === 'paste' ? 'Marked as sent' : `Email sent to ${t.customer.first}`, '', 'send'); updateBadges();
   }
   async function skipTicket(t) {
     if (!(await modal({ title: 'Skip this email?', body: 'No reply will be sent. It is counted as skipped, not as answered.', icon: 'x-circle', tone: 'red', confirm: 'Skip email' }))) return false;
     await B.act({ type: 'skip', ticket_id: t.id, for_message: t.lastInId || undefined }).catch((e) => newer(e, t)); await refreshTicket(t.id); if (demo) await reload(true); toast('Skipped. No email was sent.', '', 'ban'); updateBadges(); return true;
+  }
+  // Tell the AI what to do, in plain words. It writes the reply again, and remembers it if you want.
+  async function coach(t) {
+    const name = catOf(t.category).name;
+    const v = await formModal({ title: 'Tell the AI what to do', icon: 'message-square-plus', confirm: 'Write it again', intro: 'Say it like you would to a new helper. The reply is written again. Nothing is sent.',
+      fields: [{ key: 'instruction', label: 'What should it do?', plain: 'What it should do', type: 'textarea', rows: 4, required: true, placeholder: 'e.g. Be warmer, and say their VIP is cancelled but the order already shipped.' },
+        { key: 'remember', label: 'Use this for', type: 'select', value: owner() ? 'type' : 'no', options: owner() ? [['type', `Every "${name}" email from now on`], ['all', 'Every email from now on'], ['no', 'Just this email']] : [['no', 'Just this email']] }] });
+    if (!v) return false;
+    toast('Writing it again…', '', 'loader');
+    const r = await B.act({ type: 'redraft', ticket_id: t.id, instruction: v.instruction, remember: v.remember });
+    await refreshTicket(t.id); await reload(true);
+    if (r.drafted === false) toast(r.note || 'No draft could be written.', 'red', 'alert-triangle'); else toast(r.lesson ? 'Written again, and remembered' : 'Written again', '', 'sparkles');
+    return true;
   }
   async function redraft(id) { const r = await B.act({ type: 'redraft', ticket_id: id }); if (r.drafted === false) toast(r.note || 'No draft could be written.', 'red', 'alert-triangle'); else toast('New draft written', '', 'sparkles'); return r; }
   // two taps to approve: the first tap arms the button, the second one sends
@@ -139,6 +158,7 @@
       <div class="approval-actions">
         ${t.draft && !blockedNow ? (paste ? `<button class="btn green" data-do="copy"><i data-lucide="copy"></i>Copy reply</button><button class="btn ghost" data-do="send"><i data-lucide="check"></i>I sent it</button>` : `<button class="btn green" data-do="send"><i data-lucide="send"></i>Approve &amp; send</button>`) : ''}
         ${blockedNow ? `<button class="btn amber" data-do="open"><i data-lucide="hand"></i>Open to do the action first</button>` : `<button class="btn ghost" data-do="open"><i data-lucide="maximize-2"></i>Open thread</button>`}
+        <button class="btn ghost" data-do="coach"><i data-lucide="message-square-plus"></i>Tell the AI</button>
         <button class="btn red" data-do="skip"><i data-lucide="x"></i>Skip</button></div></div>`;
   }
   const TODO_LABEL = { refund: 'Refund', cancel_vip: 'Cancel membership', replacement: 'Send replacement', update_address: 'Change address', refund_last_charge: 'Refund last charge', cancel_order: 'Cancel the order in Shopify', other: 'Manual step' };
@@ -161,7 +181,10 @@
     $('#approveAll').hidden = !n.drafts.length;
     const sec = (title, ic, html) => (html ? `<h3 class="sec"><i data-lucide="${ic}"></i>${title}</h3>${html}` : '');
     const working = S.tickets.filter((t) => t.status === 'open' && Date.now() - t.updated > 10 * 60000 && !waiting.some((j) => j.ticket_id === t.id) && !stuckJobs.some((j) => j.ticket_id === t.id));
+    const learned = (d.readiness || []).reduce((n, r) => n + r.reviewed, 0), spots = (d.spots || []).filter((c) => !c.verdict && S.tickets.some((t) => t.id === c.ticket_id)).length;
     el.innerHTML = [
+      learned < 50 && (S.tickets.length || demo) ? `<div class="action-box learn"><i data-lucide="graduation-cap"></i><div style="flex:1"><b>The AI is learning from you: ${learned} of your first 50 replies.</b> Approve, edit, or press "Tell the AI". Nothing sends on its own.<div class="meter"><span style="width:${Math.min(100, learned * 2)}%"></span></div></div></div>` : '',
+      spots && owner() ? `<div class="action-box"><i data-lucide="search-check"></i><div style="flex:1"><b>Weekly check:</b> look at ${spots} sent repl${spots === 1 ? 'y' : 'ies'} to make sure they are still good.</div><button class="btn sm" data-goto="automations">Check</button></div>` : '',
       waiting.length ? `<div class="action-box"><i data-lucide="hourglass"></i><div style="flex:1"><b>${waiting.length} email${waiting.length === 1 ? ' is' : 's are'} saved and waiting</b> because ${esc(waitWhy)}. Nothing is lost.</div><button class="btn ghost sm" data-goto="${waiting.some((j) => j.wait_reason === 'no_ai_key') ? 'connect' : 'settings'}">Fix it</button></div>` : '',
       sec('Urgent', 'siren', n.urgent.map(draftCard).join('')),
       sec('Drafts to approve', 'file-pen-line', n.drafts.map(draftCard).join('')),
@@ -183,6 +206,7 @@
     const card = b.closest('.approval'), t = S.tickets.find((x) => x.id === card.dataset.id); if (!t) return;
     const text = $('.reply-edit', card)?.value ?? t.draft;
     if (b.dataset.do === 'open') { S.sel = t.id; inboxF.status = 'all'; return go('inbox'); }
+    if (b.dataset.do === 'coach') { b.disabled = true; return coach(t).then((ok) => ok && renderNeeds()).catch(fail).finally(() => (b.disabled = false)); }
     if (b.dataset.do === 'copy') return copyReply(t, text);
     if (b.dataset.do === 'skip') return skipTicket(t).then((ok) => ok && renderNeeds()).catch(fail);
     if (b.dataset.do === 'send') armThenSend(b, () => sendTicket(t, text).then(renderNeeds));
@@ -335,8 +359,8 @@
       ${done ? (t.status === 'skipped' ? '<p class="muted" style="margin-top:12px">This email was not answered on purpose. If it does need a reply, press the button.</p><button class="btn ghost sm" id="unskip"><i data-lucide="refresh-cw"></i>Write a draft anyway</button>' : '') : `
       <div class="reply-box">${flagList(t.flags)}<div class="muted" style="font-size:12px;margin-bottom:6px"><i data-lucide="sparkles" class="ic"></i> ${t.draft ? 'AI draft. Edit it if needed. An edited reply is saved as an example for next time.' : 'No draft yet. Write the reply here.'}</div>
         <textarea rows="8" class="reply-edit" id="detailReply">${esc(t.draft)}</textarea>
-        <div class="approval-actions">${paste ? '<button class="btn green" data-d="copy"><i data-lucide="copy"></i>Copy reply</button><button class="btn ghost" data-d="send"><i data-lucide="check"></i>I sent it</button>' : `<button class="btn green" data-d="send"><i data-lucide="send"></i>Send reply</button>`}<button class="btn ghost" data-d="redraft"><i data-lucide="refresh-cw"></i>New draft</button><button class="btn red" data-d="skip"><i data-lucide="x"></i>Skip</button></div>
-        ${blockedNow ? '<p class="muted" style="margin-top:8px"><i data-lucide="info" class="ic"></i> The reply says something was done. Do it in the box on the right (or change the wording), then send.</p>' : ''}</div>`}`;
+        <div class="approval-actions">${paste ? '<button class="btn green" data-d="copy"><i data-lucide="copy"></i>Copy reply</button><button class="btn ghost" data-d="send"><i data-lucide="check"></i>I sent it</button>' : `<button class="btn green" data-d="send"><i data-lucide="send"></i>Send reply</button>`}<button class="btn ghost" data-d="coach"><i data-lucide="message-square-plus"></i>Tell the AI</button><button class="btn ghost" data-d="redraft"><i data-lucide="refresh-cw"></i>New draft</button><button class="btn red" data-d="skip"><i data-lucide="x"></i>Skip</button></div>
+        ${blockedNow ? '<p class="muted" style="margin-top:8px"><i data-lucide="info" class="ic"></i> Do the refund, cancel or other step in the Actions box first. The reply unlocks by itself.</p>' : ''}</div>`}`;
     $$('[data-thread-toggle]', root).forEach((b) => (b.onclick = () => { openThreads.has(t.id) ? openThreads.delete(t.id) : openThreads.add(t.id); rerender(); }));
     $$('[data-att]', root).forEach((b) => (b.onclick = () => openAttachment(b)));
     if ($('#loadActions', root)) { $('#loadActions', root).onclick = () => loadActions(t, rerender); if (t.suggestedAction || blockedNow || (S.data?.todos || []).some((a) => a.ticket_id === t.id)) loadActions(t, rerender); }
@@ -346,6 +370,7 @@
       const text = $('#detailReply', root).value;
       if (b.dataset.d === 'copy') return copyReply(t, text);
       if (b.dataset.d === 'skip') return skipTicket(t).then((ok) => ok && rerender()).catch(fail);
+      if (b.dataset.d === 'coach') { b.disabled = true; return coach(t).then((ok) => ok && rerender()).catch(fail).finally(() => (b.disabled = false)); }
       if (b.dataset.d === 'redraft') { b.disabled = true; return redraft(t.id).then(() => refreshTicket(t.id)).then(rerender).catch(fail).finally(() => (b.disabled = false)); }
       if (b.dataset.d === 'send') armThenSend(b, () => sendTicket(t, text).then(rerender));
     }));
@@ -486,6 +511,8 @@
     const secs = Number(s.avg_response_sec || 0);
     $('#kpis').innerHTML = kpi('Emails today', s.emails_today ?? 0, 'mail', '#3b82f6') + kpi('Sent by AI on its own', s.ai_auto_today ?? 0, 'bot', '#22c55e') + kpi('AI drafts you approved', s.ai_approved_today ?? 0, 'check-check', '#06b6d4')
       + kpi('Written or edited by you', s.you_today ?? 0, 'pen-line', '#a855f7') + kpi('Waiting for you', n.urgent.length + n.drafts.length, 'clock', '#f59e0b') + kpi('Avg first reply', secs ? (secs < 120 ? secs + 's' : secs < 7200 ? Math.round(secs / 60) + 'm' : Math.round(secs / 3600) + 'h') : '—', 'zap', '#ef4444');
+    const qu = S.data?.quality || {}, rated = (qu.csat_good_30d || 0) + (qu.csat_bad_30d || 0);
+    if (S.store?.csat_on || rated) $('#kpis').innerHTML += kpi('Happy customers (30 days)', rated ? pct(qu.csat_good_30d, rated) : '—', 'smile', '#22c55e', rated ? `${rated} rating${rated === 1 ? '' : 's'}` : 'No ratings yet');
     const a = days.reduce((x, d) => x + d.automated + d.approved, 0), m = days.reduce((x, d) => x + d.manual, 0);
     $('#autoRate').textContent = pct(a, a + m); $('#autoRate').title = 'Share of replies that went out exactly as the AI wrote them';
     volumeChart('volumeChart');
@@ -608,7 +635,30 @@
   }
 
   // ---------------- Playbook + Auto-send ----------------
+  function renderLessons() {
+    const list = S.data?.lessons || [];
+    $('#addLesson').hidden = !owner();
+    $('#lessonList').innerHTML = list.map((l) => `<div class="act-row"><div style="min-width:0"><b>${esc(l.text)}</b><p class="muted">${l.category ? `For: ${esc(catOf(l.category).name)}` : 'For every email'}</p></div>${owner() ? `<button class="btn red sm" data-dellesson="${esc(l.id)}" aria-label="Delete this rule"><i data-lucide="trash-2"></i></button>` : ''}</div>`).join('') || '<p class="muted">Nothing yet. Press "Tell the AI" on any draft, or add a rule here.</p>';
+    $$('[data-dellesson]').forEach((b) => (b.onclick = async () => { if (!(await modal({ title: 'Delete this rule?', body: 'The AI stops following it on new emails.', icon: 'trash-2', tone: 'red', confirm: 'Delete' }))) return; B.admin({ action: 'delete_lesson', store_id: S.store.id, lesson_id: b.dataset.dellesson }).then(() => reload(true)).then(renderLessons).catch(fail); }));
+    icons();
+  }
+  $('#addLesson').onclick = async () => {
+    const v = await formModal({ title: 'Tell the AI something', icon: 'message-square-plus', confirm: 'Save', fields: [{ key: 'text', label: 'What should it always do, or never do?', plain: 'A rule', type: 'textarea', rows: 4, required: true, placeholder: 'e.g. If the order already shipped, we do not refund it. Still cancel their VIP.' }, { key: 'category', label: 'Use this for', type: 'select', value: '', options: [['', 'Every email'], ...S.cats.map((c) => [c.id, c.name])] }] });
+    if (!v) return; B.admin({ action: 'add_lesson', store_id: S.store.id, ...v }).then(() => reload(true)).then(() => { toast('Saved. New drafts follow it from now on.', '', 'save'); renderLessons(); }).catch(fail);
+  };
+  function renderSpots() {
+    const el = $('#spotCard'), q = S.data?.quality || {}, open = (S.data?.spots || []).filter((c) => !c.verdict);
+    const rows = open.map((c) => { const t = S.tickets.find((x) => x.id === c.ticket_id), i = t ? t.thread.findIndex((m) => m.id === c.message_id) : -1; if (i < 0) return ''; const ask = t.thread.slice(0, i).reverse().find((m) => m.from === 'customer');
+      return `<div class="spot" data-spot="${esc(c.id)}"><div class="muted">${esc(t.customer.name)} · ${esc(catOf(t.category).name)}${t.thread[i].by === 'ai' ? ' · sent by the AI on its own' : ''}</div><div class="msg"><p class="clamp">${esc(ask?.text || '')}</p></div><div class="msg us"><p>${esc(t.thread[i].text)}</p></div>${owner() ? '<div class="approval-actions"><button class="btn green sm" data-v="good"><i data-lucide="thumbs-up"></i>Good</button><button class="btn red sm" data-v="bad"><i data-lucide="thumbs-down"></i>Not good</button></div>' : ''}</div>`; }).join('');
+    const done = (q.spot_good_30d || 0) + (q.spot_bad_30d || 0);
+    el.innerHTML = `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h3>Weekly check</h3><p class="muted">Once a week, up to 5 sent replies are picked at random for you to look at. One bad reply switches auto-send off for that type.</p></div>${done ? `<span class="tag">${q.spot_good_30d} of ${done} good (30 days)</span>` : ''}</div>${rows || '<p class="muted">Nothing to check right now.</p>'}</div>`;
+    $$('[data-v]', el).forEach((b) => (b.onclick = async () => {
+      let note = ''; if (b.dataset.v === 'bad') { const v = await formModal({ title: 'What was wrong?', icon: 'thumbs-down', tone: 'red', confirm: 'Save', intro: 'The AI remembers this for the same type of email.', fields: [{ key: 'note', label: 'What should it do next time?', type: 'textarea', rows: 3, optional: true }] }); if (!v) return; note = v.note; }
+      b.disabled = true; B.admin({ action: 'spot_check', store_id: S.store.id, check_id: b.closest('[data-spot]').dataset.spot, verdict: b.dataset.v, note }).then(async (r) => { toast(r.stopped ? `Saved. Auto-send is off for "${r.stopped}".` : 'Saved', '', 'check'); await reload(true); S.cats = S.data.playbook || S.cats; renderAutomations(); }).catch(fail).finally(() => (b.disabled = false));
+    }));
+  }
   function renderPlaybook() {
+    renderLessons();
     $('#playbookList').innerHTML = S.cats.map((c) => `<div class="rule" data-id="${esc(c.id)}">
       <div><div class="rule-name"><span class="auto-icon" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i></span><input type="text" class="f-name" value="${esc(c.name)}" ${owner() ? '' : 'disabled'}></div>
         <p class="muted" style="margin-top:10px">${S.tickets.filter((t) => t.category === c.id).length} loaded thread(s) of this type</p>
@@ -639,9 +689,10 @@
   };
   const NEVER = ['refund', 'multi_refund', 'cancel_vip', 'unknown_charge', 'never_signed_up', 'chargeback'];
   function renderAutomations() {
+    renderSpots();
     const rd = Object.fromEntries((S.data?.readiness || []).map((r) => [r.category, r]));
-    $('#autoList').innerHTML = `<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Auto-send unlocks for one email type after <b>50 approved drafts</b> with at least <b>90% sent unchanged</b>, and even then only when you switch it on. Refunds, cancels, charge questions and chargebacks can <b>never</b> send on their own. Daily cap: ${esc(S.store?.auto_daily_cap ?? 50)} emails.</div></div>`
-      + S.cats.map((c) => { const never = NEVER.includes(c.id) || !!c.action_type, r = rd[c.id] || { reviewed: 0, unchanged: 0 }, ready = r.reviewed >= 50 && r.unchanged / r.reviewed >= 0.9;
+    $('#autoList').innerHTML = `<div class="action-box" style="margin-bottom:6px"><i data-lucide="shield-check"></i><div>Auto-send unlocks for one email type after <b>50 approved drafts</b> with at least <b>92% sent unchanged</b>, and even then only when you switch it on. Refunds, cancels, charge questions and chargebacks can <b>never</b> send on their own. Daily cap: ${esc(S.store?.auto_daily_cap ?? 50)} emails.</div></div>`
+      + S.cats.map((c) => { const never = NEVER.includes(c.id) || !!c.action_type, r = rd[c.id] || { reviewed: 0, unchanged: 0 }, ready = r.reviewed >= 50 && r.unchanged / r.reviewed >= 0.92;
         return `<div class="auto-row"><div class="auto-icon" style="color:${color(c.color)}"><i data-lucide="${icon(c.icon)}"></i></div><div class="auto-meta"><b>${esc(c.name)}</b><p class="muted">${never ? '<i data-lucide="lock" class="ic"></i> Always needs you. Can never send on its own.' : `${r.reviewed} of 50 drafts reviewed · ${pct(r.unchanged, r.reviewed)} sent unchanged ${ready ? '· <span style="color:var(--green)">ready</span>' : ''}`}</p></div>
           <div class="seg" data-id="${esc(c.id)}">${[['auto', 'Auto-send'], ['draft', 'Draft'], ['human', 'Always me']].map(([m, l]) => `<button data-m="${m}" class="${c.mode === m ? 'active' : ''}" ${m === 'auto' && (never || !ready) && c.mode !== 'auto' ? 'data-locked="1"' : ''}>${m === 'auto' && (never || !ready) && c.mode !== 'auto' ? '<i data-lucide="lock" class="ic"></i>' : ''}${l}</button>`).join('')}</div></div>`; }).join('');
     $$('#autoList .seg button').forEach((b) => (b.onclick = async () => {
@@ -658,10 +709,11 @@
     const f = [['rep_hourly_rate', 'Hourly rate of a support rep ($)', 'Money saved = hours saved × this rate − real AI cost.', 'number'], ['minutes_per_email', 'Minutes a person takes per email', 'Used for hours saved.', 'number'],
       ['ai_monthly_limit_usd', 'Monthly AI limit ($)', 'When reached, drafting stops. Emails keep being saved and wait.', 'number'], ['auto_daily_cap', 'Most auto-sent emails per day', 'A safety cap for auto-send.', 'number'], ['thread_daily_cap', 'Most auto replies per thread per day', 'Stops reply loops.', 'number'],
       ['retention_days', 'Delete handled emails after (days)', 'Leave blank to keep them. Minimum 7.', 'number'], ['membership_name', 'What the membership is called', 'Used when explaining a charge.', 'text'], ['signature', 'Email signature', 'How replies are signed.', 'text'], ['tone', 'Reply tone', 'How the AI should sound.', 'select'], ['timezone', 'Your time zone', 'Decides when "today" starts in the numbers.', 'zone'],
+      ['csat_on', 'Ask customers to rate replies', 'Adds one line with a "rate this reply" link under every reply. The link opens a small page on your app\'s address.', 'yesno'],
       ['alert_topic', 'Phone alerts: your private topic', 'Install the free "ntfy" app, subscribe to a hard-to-guess topic name (12+ letters and numbers), and type the same name here. Alerts never contain customer details.', 'text']];
-    el.innerHTML = `<div class="card"><div class="card-head"><h3>Limits and wording</h3>${can ? '' : '<span class="tag">Only the owner can change these</span>'}</div><div class="settings">${f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'zone' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${[...new Set([st[k] || 'America/Los_Angeles', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Berlin', 'Australia/Sydney'])].map((o) => `<option value="${esc(o)}" ${st[k] === o ? 'selected' : ''}>${esc(o.replace(/_/g, ' '))}</option>`).join('')}</select>` : type === 'select' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${['Friendly & short', 'Professional', 'Warm & detailed'].map((o) => `<option ${st[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(st[k] ?? '')}" ${can ? '' : 'disabled'} ${type === 'number' ? 'min="0" step="any"' : ''}>`}${k === 'alert_topic' && can ? ' <button class="btn ghost sm" id="testAlert" style="margin-top:6px">Send a test alert</button>' : ''}</div>`).join('')}</div></div>
+    el.innerHTML = `<div class="card"><div class="card-head"><h3>Limits and wording</h3>${can ? '' : '<span class="tag">Only the owner can change these</span>'}</div><div class="settings">${f.map(([k, l, p, type]) => `<div class="setting"><label>${l}</label><p>${p}</p>${type === 'yesno' ? `<select data-k="${k}" data-bool="1" ${can ? '' : 'disabled'}><option value="" ${st[k] ? '' : 'selected'}>Off</option><option value="1" ${st[k] ? 'selected' : ''}>On</option></select>` : type === 'zone' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${[...new Set([st[k] || 'America/Los_Angeles', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Berlin', 'Australia/Sydney'])].map((o) => `<option value="${esc(o)}" ${st[k] === o ? 'selected' : ''}>${esc(o.replace(/_/g, ' '))}</option>`).join('')}</select>` : type === 'select' ? `<select data-k="${k}" ${can ? '' : 'disabled'}>${['Friendly & short', 'Professional', 'Warm & detailed'].map((o) => `<option ${st[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>` : `<input type="${type}" data-k="${k}" value="${esc(st[k] ?? '')}" ${can ? '' : 'disabled'} ${type === 'number' ? 'min="0" step="any"' : ''}>`}${k === 'alert_topic' && can ? ' <button class="btn ghost sm" id="testAlert" style="margin-top:6px">Send a test alert</button>' : ''}</div>`).join('')}</div></div>
       <div class="card" style="margin-top:14px"><div class="card-head"><div><h3><i data-lucide="users" class="ic"></i> People</h3><p class="muted">Invite only. Helpers can answer emails. Only owners can refund, cancel, change keys or invite.</p></div>${can ? '<button class="btn sm" id="inviteBtn"><i data-lucide="user-plus"></i>Invite</button>' : ''}</div><div id="people"><p class="muted">Loading…</p></div></div>`;
-    $$('#settingsBody [data-k]').forEach((i) => (i.onchange = () => { const v = i.type === 'number' ? (i.value === '' ? null : +i.value) : i.value; B.admin({ action: 'save_settings', store_id: st.id, settings: { [i.dataset.k]: v } }).then((r) => { Object.assign(st, r.store); toast('Saved', '', 'save'); }).catch((e) => { fail(e); i.value = st[i.dataset.k] ?? ''; }); }));
+    $$('#settingsBody [data-k]').forEach((i) => (i.onchange = () => { const v = i.dataset.bool ? !!i.value : i.type === 'number' ? (i.value === '' ? null : +i.value) : i.value; B.admin({ action: 'save_settings', store_id: st.id, settings: { [i.dataset.k]: v } }).then((r) => { Object.assign(st, r.store); toast('Saved', '', 'save'); }).catch((e) => { fail(e); i.value = i.dataset.bool ? (st[i.dataset.k] ? '1' : '') : st[i.dataset.k] ?? ''; }); }));
     if ($('#testAlert')) $('#testAlert').onclick = () => B.admin({ action: 'test_alert', store_id: st.id }).then(() => toast('Test alert sent. Check your phone.', '', 'bell-ring')).catch(fail);
     if ($('#inviteBtn')) $('#inviteBtn').onclick = async () => { const v = await formModal({ title: 'Invite someone', icon: 'user-plus', confirm: 'Send invitation', fields: [{ key: 'email', label: 'Their email address', plain: 'An email address', type: 'email', required: true }, { key: 'role', label: 'What they can do', type: 'select', value: 'agent', options: [['agent', 'Helper: read and answer emails'], ['owner', 'Owner: everything, including refunds and keys']] }] }); if (v) B.admin({ action: 'invite', store_id: st.id, ...v }).then((r) => { toast(r.note, '', 'user-plus'); renderSettings(); }).catch(fail); };
     icons();

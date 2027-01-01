@@ -13,7 +13,8 @@ import { googleAuthUrl } from './mail/google.ts';
 import { microsoftAuthUrl } from './mail/microsoft.ts';
 import { oauthApp } from './mail/index.ts';
 import { tick, draftNow, retryStuck } from './jobs.ts';
-import { sendReply, skipTicket, approveAll, checkReply } from './send.ts';
+import { sendReply, skipTicket, approveAll, checkReply, recheckDrafts } from './send.ts';
+import { addLesson, answerSpotCheck, saveRating } from './quality.ts';
 import { draftFor, neverAuto, autoReady, AUTO_MIN_REVIEWED, AUTO_MIN_UNCHANGED } from './draft.ts';
 import { actionPreview, runRefund, runCancel, checkAction, retryAction, addTodo, tickOff, dismissAction, changeAddress } from './actions.ts';
 import { pasteEmail } from './paste.ts';
@@ -69,20 +70,33 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
     const forTicket = async (owner = false) => { if (!p.ticket_id) throw bad('No thread was given.'); return requireMember(d, w, await storeOfTicket(d, p.ticket_id), owner); };
     const forAction = async () => { const [a] = await d.db.q<Any>('select store_id from actions where id = $1', [p.action_id]); if (!a) throw new HttpError(404, 'Action not found'); return requireMember(d, w, a.store_id, true); };
 
+    // an action opens the lock on this customer's waiting replies
+    const acted = async (r: Any) => {
+      const [x] = p.action_id ? await d.db.q<Any>('select store_id, customer_id from actions where id = $1', [p.action_id]) : await d.db.q<Any>('select store_id, customer_id from tickets where id = $1', [p.ticket_id]);
+      if (x?.customer_id) await recheckDrafts(d, x.store_id, x.customer_id).catch(() => {});
+      return ok(r);
+    };
     switch (type) {
-      case 'send_reply': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, forMessage: p.for_message })); }
-      case 'mark_sent': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, markOnly: true, forMessage: p.for_message })); }
+      case 'send_reply': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, noAction: !!p.no_action, forMessage: p.for_message })); }
+      case 'mark_sent': { const m = await forTicket(); return ok(await sendReply(d, { ticketId: p.ticket_id, text: p.body, sentBy: 'human', userId: m.userId, teach: !!p.teach, markOnly: true, noAction: !!p.no_action, forMessage: p.for_message })); }
       case 'skip': { await forTicket(); await skipTicket(d, p.ticket_id, p.for_message); return ok(); }
       case 'check_reply': { await forTicket(); const [t] = await d.db.q<Any>('select t.*, c.email as customer_email from tickets t join customers c on c.id = t.customer_id where t.id = $1', [p.ticket_id]); const { flags, stop } = await checkReply(d, t, String(p.body ?? '')); return ok({ flags, blocked: stop.length > 0 || blocked(flags) }); }
       case 'approve_all': { const m = await requireMember(d, w, p.store_id); return ok(await approveAll(d, p.store_id, m.userId)); }
       case 'redraft': {
-        await forTicket();
+        const m = await forTicket();
+        const instruction = String(p.instruction ?? '').replace(/\s+/g, ' ').trim().slice(0, 1000);
         const [msg] = await d.db.q<Any>(`select id, store_id from messages where ticket_id = $1 and direction = 'in' order by created_at desc, id desc limit 1`, [p.ticket_id]);
         if (!msg) throw bad('There is no customer email in this thread.');
+        let lesson = null;
+        if (instruction && ['type', 'all'].includes(p.remember)) {
+          if (m.role !== 'owner') throw new HttpError(403, 'Only the store owner can teach the AI for next time. Pick "Just this email".');
+          const [t] = await d.db.q<Any>('select category from tickets where id = $1', [p.ticket_id]);
+          lesson = await addLesson(d, msg.store_id, instruction, p.remember === 'type' ? t?.category ?? null : null, m.userId);
+        }
         // a skipped email may be drafted after all, when the owner asks for it
         await d.db.q(`update tickets set status = 'open', skip_reason = null where id = $1 and status in ('pending','escalated','skipped')`, [p.ticket_id]);
-        const r = await draftNow(d, { storeId: msg.store_id, ticketId: p.ticket_id, messageId: msg.id }, { allowAuto: false });
-        return ok(r);
+        const r = await draftNow(d, { storeId: msg.store_id, ticketId: p.ticket_id, messageId: msg.id }, { allowAuto: false, instruction: instruction || undefined });
+        return ok({ ...r, lesson });
       }
       case 'outbox_resolve': {
         const [o] = await d.db.q<Any>('select * from outbox where id = $1', [p.outbox_id]);
@@ -106,14 +120,14 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
         return ok();
       }
       case 'action_preview': { await forTicket(); return ok(await actionPreview(d, p.ticket_id)); }
-      case 'refund': { const m = await forTicket(true); return ok(await runRefund(d, { ticketId: p.ticket_id, reignOrderId: String(p.reign_order_id ?? ''), amountCents: Number(p.amount_cents), userId: m.userId, againAfter: p.again_after ?? null })); }
-      case 'cancel_membership': { const m = await forTicket(true); return ok(await runCancel(d, { ticketId: p.ticket_id, subscriptionId: String(p.subscription_id ?? ''), userId: m.userId })); }
-      case 'change_address': { const m = await forTicket(true); return ok(await changeAddress(d, { ticketId: p.ticket_id, address: p.address, userId: m.userId })); }
+      case 'refund': { const m = await forTicket(true); return acted(await runRefund(d, { ticketId: p.ticket_id, reignOrderId: String(p.reign_order_id ?? ''), amountCents: Number(p.amount_cents), userId: m.userId, againAfter: p.again_after ?? null })); }
+      case 'cancel_membership': { const m = await forTicket(true); return acted(await runCancel(d, { ticketId: p.ticket_id, subscriptionId: String(p.subscription_id ?? ''), userId: m.userId })); }
+      case 'change_address': { const m = await forTicket(true); return acted(await changeAddress(d, { ticketId: p.ticket_id, address: p.address, userId: m.userId })); }
       case 'todo': { const m = await forTicket(true); return ok(await addTodo(d, { ticketId: p.ticket_id, type: String(p.todo_type ?? ''), note: p.note, userId: m.userId })); }
-      case 'tick': { const m = await forAction(); return ok(await tickOff(d, p.action_id, m.userId, p.note)); }
-      case 'check': { const m = await forAction(); return ok(await checkAction(d, p.action_id, m.userId)); }
-      case 'retry': { const m = await forAction(); return ok(await retryAction(d, p.action_id, m.userId)); }
-      case 'dismiss': { const m = await forAction(); return ok(await dismissAction(d, p.action_id, m.userId)); }
+      case 'tick': { const m = await forAction(); return acted(await tickOff(d, p.action_id, m.userId, p.note)); }
+      case 'check': { const m = await forAction(); return acted(await checkAction(d, p.action_id, m.userId)); }
+      case 'retry': { const m = await forAction(); return acted(await retryAction(d, p.action_id, m.userId)); }
+      case 'dismiss': { const m = await forAction(); return acted(await dismissAction(d, p.action_id, m.userId)); }
       default: throw bad('Unknown action.');
     }
   });
@@ -123,7 +137,7 @@ export function handleAction(d: Deps, req: Req): Promise<Res> {
 // store-admin: stores, keys, inboxes, people, playbook, settings, paste mode
 // =====================================================================================
 const STORE_FIELDS = ['name', 'support_email', 'shopify_domain', 'color', 'timezone', 'signature', 'tone', 'active', 'membership_name'];
-const SETTING_FIELDS: Record<string, 'num' | 'int' | 'text' | 'intnull'> = { rep_hourly_rate: 'num', minutes_per_email: 'num', ai_monthly_limit_usd: 'num', auto_daily_cap: 'int', thread_daily_cap: 'int', retention_days: 'intnull', signature: 'text', tone: 'text', membership_name: 'text', alert_topic: 'text', timezone: 'text' };
+const SETTING_FIELDS: Record<string, 'num' | 'int' | 'text' | 'intnull' | 'bool'> = { rep_hourly_rate: 'num', minutes_per_email: 'num', ai_monthly_limit_usd: 'num', auto_daily_cap: 'int', thread_daily_cap: 'int', retention_days: 'intnull', signature: 'text', tone: 'text', membership_name: 'text', alert_topic: 'text', timezone: 'text', csat_on: 'bool' };
 
 async function testService(d: Deps, storeId: string, service: string): Promise<{ service: string; ok: boolean; detail: string }> {
   const one = async (fn: () => Promise<string>) => { try { return { service, ok: true, detail: await fn() }; } catch (e) { return { service, ok: false, detail: errText(e) }; } };
@@ -150,6 +164,8 @@ async function testConnection(d: Deps, connId: string) {
 
 export function handleAdmin(d: Deps, req: Req): Promise<Res> {
   return guarded(async () => {
+    // the only thing anyone may do without a login: rate one reply, with the signed link from that reply
+    if (req.body?.action === 'rate') { await saveRating(d, req.body.token, req.body.verdict); return ok(); }
     const w = await identify(d, req.headers);
     if (w.worker) throw new HttpError(403, 'The worker cannot change settings.');
     const p = req.body ?? {};
@@ -380,6 +396,11 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         return ok({ draft: out.ai?.reply ?? '', category: out.ai?.category ?? null, confidence: out.ai?.confidence ?? 0, flags: out.flags, would_go_to: out.status === 'escalated' ? 'you' : 'draft', cost_usd: out.ai?.usage.costUsd ?? 0, note: 'This was only a test. Nothing was saved or sent.' });
       }
 
+      // ----- lessons and the weekly check -----
+      case 'add_lesson': { const m = await member(true); return ok({ lesson: await addLesson(d, p.store_id, p.text, p.category || null, m.userId) }); }
+      case 'delete_lesson': { await member(true); await d.db.q('delete from lessons where id = $1 and store_id = $2', [p.lesson_id, p.store_id]); return ok(); }
+      case 'spot_check': { const m = await member(true); return ok(await answerSpotCheck(d, p.store_id, p.check_id, String(p.verdict ?? ''), p.note, m.userId)); }
+
       // ----- settings -----
       case 'save_settings': {
         await member(true);
@@ -387,7 +408,8 @@ export function handleAdmin(d: Deps, req: Req): Promise<Res> {
         for (const [k, kind] of Object.entries(SETTING_FIELDS)) {
           if (s[k] === undefined) continue;
           let v: Any = s[k];
-          if (kind === 'text') v = k === 'alert_topic' ? (String(v).trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || null) : cleanLine(v, 200);
+          if (kind === 'bool') v = !!v;
+          else if (kind === 'text') v = k === 'alert_topic' ? (String(v).trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || null) : cleanLine(v, 200);
           else if (kind === 'intnull') { v = v === null || v === '' ? null : Math.round(Number(v)); if (v !== null && (!Number.isFinite(v) || v < 7)) throw bad('Keep emails for at least 7 days, or leave it blank to keep them forever.'); }
           else { v = kind === 'int' ? Math.round(Number(v)) : Number(v); if (!Number.isFinite(v) || v < 0) throw bad(`${k.replace(/_/g, ' ')} must be a number, 0 or more.`); }
           if (k === 'timezone') v = zone(v);

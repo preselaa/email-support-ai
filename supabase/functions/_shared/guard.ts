@@ -113,6 +113,16 @@ export const ACTION_PROVES: Record<string, Claim[]> = {
   refund: ['refund'], refund_last_charge: ['refund', 'cancel'], cancel_vip: ['cancel'], replacement: ['replacement'], update_address: ['address'], cancel_order: ['order_cancel'],
 };
 
+/**
+ * Money first, email second. An email that asks for a refund or a cancel cannot be answered until the owner did one of them,
+ * however the reply is worded. (The word check above is the second lock.) The owner can say "no action needed" for one reply.
+ */
+const MONEY: Record<string, string[]> = { refund: ['refund', 'refund_last_charge', 'cancel_vip'], refund_last_charge: ['refund', 'refund_last_charge', 'cancel_vip'], cancel_vip: ['cancel_vip', 'refund_last_charge'] };
+export function actionFirst(actionType: string | null | undefined, doneTypes: string[]): Flag | null {
+  const any = MONEY[actionType ?? '']; if (!any || doneTypes.some((t) => any.includes(t))) return null;
+  return { code: 'action_first', level: 'block', text: actionType === 'cancel_vip' ? 'Cancel the membership first. Then this reply can be sent.' : 'Do the refund or cancel first. Then this reply can be sent.' };
+}
+
 const CLAIM_WORDS: Record<Claim, string> = { refund: 'a refund was made', cancel: 'the membership was cancelled', replacement: 'a replacement was sent', address: 'the address was changed', order_cancel: 'the order was cancelled' };
 const CLAIM_FIX: Record<Claim, string> = { refund: 'Do the refund first', cancel: 'Do the cancel first', replacement: 'Send the replacement and tick it off first', address: 'Change the address and tick it off first', order_cancel: 'Cancel the order in Shopify and tick it off first' };
 

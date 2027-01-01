@@ -476,3 +476,9 @@ li.empty { list-style: none; }
 .filters .filter-row select, .filters .filter-row input[type=date] { flex: 1 1 46%; min-width: 0; }
 .thread-grid { grid-template-columns: minmax(0, 1fr) 270px; }
 @media (max-width: 1050px) { .thread-grid { grid-template-columns: 1fr; } }
+
+/* learning bar, weekly check */
+.meter { height: 6px; border-radius: 6px; background: rgba(148, 163, 184, .25); margin-top: 8px; overflow: hidden; }
+.meter span { display: block; height: 100%; border-radius: 6px; background: #22c55e; }
+.spot { border-top: 1px solid rgba(148, 163, 184, .18); padding: 12px 0; }
+.spot .msg { margin: 8px 0 0; }

@@ -72,3 +72,12 @@ Every change below was made on the live project one at a time. After each one, a
 - **`app_config`, `store_credentials` and `store_secrets` have no rules.** That is the lock. Only the server part can read them.
 - **`profiles` and `playbook_templates` stay closed after login.** The page never reads them.
 - **Performance hints (some links without an index, some indexes not used yet).** The database is empty, so nothing has been used yet and nothing is slow. Look again when there are thousands of emails.
+
+## Teaching, refund lock and checks (Jan 1, 2027)
+
+- **Auto-send needs 92% unchanged** (was 90%), over the last 50 reviewed drafts of that type.
+- **The refund lock is plain code, not AI.** It looks at the type of email and at the action log. The old word check stays as a second lock, and "No action needed" can't get past it.
+- **For a refund email, a cancel alone also opens the lock.** An order that already shipped may get no refund while the membership is still cancelled.
+- **Lessons win over the playbook, never over the hard rules** (no made-up facts, no order details to the wrong person).
+- **Only an owner can teach for next time.** Helpers can only steer one email.
+- **Ratings are off by default,** because they add a link to emails customers see. The link holds a signed thread number, no email address, and works for 30 days.

@@ -45,7 +45,7 @@ Bank, chargeback, fraud, lawyer, injury, threats, very angry customers, and a th
 
 ## Sending on its own
 
-Off for every email type. To unlock a type it needs 50 approved drafts, with at least 90% sent unchanged. Then you still have to switch it on.
+Off for every email type. To unlock a type it needs 50 approved drafts, with at least 92% sent unchanged. Then you still have to switch it on.
 
 Refunds, cancels, charge questions and chargebacks can **never** send on their own. An email that mentions one of those also waits for you, even if it was sorted under another type. There is a daily limit, and **Pause AI** stops it all.
 
@@ -76,3 +76,19 @@ Replies sent × minutes per email = hours. Hours × hourly rate − real AI cost
 - Nobody gets in without an invitation, a password and a code from their phone. People only see the stores they were invited to.
 - The app only reads mail and sends replies. It never deletes, moves or marks emails as read.
 - You can delete one customer's data, and set how long old emails are kept. A thread with an open to-do is not deleted. The refund log stays.
+
+## Teaching it
+
+- **Tell the AI.** Every draft has this button. Say what to do in your own words. The reply is written again, and you pick if it counts for just this email, this type of email, or every email. Nothing is sent.
+- **Your edits teach it too.** So do the first few replies you approve as they are.
+- All your rules are on the **Playbook** page. Delete one and the AI stops following it.
+- A draft you had to correct does **not** count toward auto-send.
+
+## Refunds and cancels come first
+
+An email that asks for a refund or a cancel can't be answered until you did the refund or cancel. It doesn't matter how the reply is worded. After you do it, the reply unlocks by itself. If the answer is a no or a question, press send and pick **No action needed**. A reply that says "I refunded you" is still blocked until it is true.
+
+## Keeping it good
+
+- **Weekly check.** Once a week up to 5 sent replies are picked at random on the **Auto-send** page. One bad reply switches auto-send off for that type.
+- **Customer ratings.** Off until you switch it on in **Settings**. It adds one "rate this reply" link under each reply.

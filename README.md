@@ -34,7 +34,7 @@ So start with a test inbox and a sandbox key. The list is in [TODO-JAMES.md](TOD
 ```
 index.html, css/, js/            the dashboard. No build step
 vendor/                          bundled libraries (nothing loads from other sites except the font)
-supabase/migrations/             001 = first tables, 002 = safe-launch upgrade, 003 = settings and secrets in the database, 004 = login fix and security warnings. All can be run twice
+supabase/migrations/             001 = first tables, 002 = safe-launch upgrade, 003 = settings and secrets in the database, 004 = login fix and security warnings, 005 = teaching, weekly check, ratings. All can be run twice
 supabase/functions/_shared/      all the logic, shared by four thin functions
 supabase/cron.sql                the every-minute schedule. Its secret lives in the Vault
 worker/run.ts                    optional separate mail worker

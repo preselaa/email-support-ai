@@ -179,8 +179,9 @@ test('running the first database file again by mistake (or by an automatic deplo
   await d.pg.exec(file('002_safe_launch.sql'));
   assert.equal((await d.q('select 1 from pg_policies where policyname = $1', ['team_all'])).length, 0); await d.close();
 });
-test('bug 17: no made-up numbers on the live screens (no rating, no busy hours, no "+12%"), and every number comes from the database', () => {
+test('bug 17: no made-up numbers on the live screens (ratings only from real customers, no busy hours, no "+12%"), and every number comes from the database', () => {
   const f = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-  for (const p of ['js/app.js', 'js/backend.js', 'index.html']) { assert.doesNotMatch(f(p), /Math\.random|CSAT|\b4\.7\b|\+\s?\d+(?:\.\d+)?%|busiest|busy hours/i, p); assert.doesNotMatch(f(p).replace(/window\.DemoBackend/g, ''), /SUPPORT_DATA/, p); }
-  const old = "kpi('CSAT', '4.7/5', 'smile', '#22c55e', '+12%')"; assert.match(old, /CSAT|\+\s?\d+%/, 'the check does catch the old kind');
+  for (const p of ['js/app.js', 'js/backend.js', 'index.html']) { assert.doesNotMatch(f(p), /Math\.random|\b4\.7\b|\+\s?\d+(?:\.\d+)?%|busiest|busy hours/i, p); assert.doesNotMatch(f(p).replace(/window\.DemoBackend/g, ''), /SUPPORT_DATA/, p); }
+  assert.match(f('js/app.js'), /csat_good_30d/, 'the rating is counted from real answers');
+  const old = "kpi('CSAT', '4.7/5', 'smile', '#22c55e', '+12%')"; assert.match(old, /4\.7|\+\s?\d+%/, 'the check does catch the old kind');
 });

@@ -6,6 +6,7 @@ import { event, alertOwner, errText } from './util.ts';
 import { AIError } from './ai.ts';
 import { pollConnection } from './ingest.ts';
 import { settleStale } from './actions.ts';
+import { pickSpotChecks } from './quality.ts';
 
 const BACKOFF_MIN = [1, 5, 15, 60, 180];
 const WAIT_TEXT: Record<string, string> = { paused: 'Waiting: AI is paused', no_ai_key: 'Waiting: no AI key is set', ai_limit: 'Waiting: the monthly AI limit was reached' };
@@ -26,7 +27,7 @@ export async function wakeWaiting(d: Deps, storeId?: string) {
 export const WAIT_NOTE: Record<string, string> = { paused: 'The AI is paused. Press Resume and the reply will be written.', no_ai_key: 'No AI key is set yet. Add one on the Connect page and the reply will be written.', ai_limit: 'The monthly AI limit was reached. Raise it in Settings and the reply will be written.' };
 
 /** Writes the draft for one email right now (Paste mode, "New draft"). Its job is taken first, so the every-minute worker does not write it a second time. */
-export async function draftNow(d: Deps, m: { storeId: string; ticketId: string; messageId: string }, opts: { allowAuto?: boolean } = {}): Promise<{ drafted: boolean; note: string | null }> {
+export async function draftNow(d: Deps, m: { storeId: string; ticketId: string; messageId: string }, opts: { allowAuto?: boolean; instruction?: string } = {}): Promise<{ drafted: boolean; note: string | null }> {
   await d.db.q(`insert into jobs (store_id, kind, ticket_id, message_id, status, attempts, locked_until) values ($1, 'draft', $2, $3, 'running', 1, now() + interval '3 minutes')
     on conflict (kind, message_id) do update set status = 'running', attempts = 1, locked_until = now() + interval '3 minutes', wait_reason = null, last_error = null, alerted = false, updated_at = now()`, [m.storeId, m.ticketId, m.messageId]);
   const set = (status: string, reason: string | null, err: string | null) => d.db.q(`update jobs set status = $2, wait_reason = $3, last_error = $4, locked_until = null, run_after = now() + interval '1 minute', updated_at = now() where message_id = $1`, [m.messageId, status, reason, err]);
@@ -112,6 +113,7 @@ export async function tick(d: Deps, storeId?: string, budgetMs = 50_000) {
   }
   const jobs = await runJobs(d, { storeId, budgetMs: Math.max(5_000, budgetMs - (d.now().getTime() - started)) });
   await cleanup(d);
+  await pickSpotChecks(d, storeId).catch(() => {});        // the weekly check must never stop the email work
   return { inboxes, jobs };
 }
 

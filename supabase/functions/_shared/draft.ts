@@ -3,14 +3,14 @@ import type { Deps, Any, Facts, Flag } from './types.ts';
 import { loadCreds, type Creds } from './creds.ts';
 import { gatherFacts } from './facts.ts';
 import { analyze, AIError, costOf, quickCategory, DEFAULT_MODEL, type AIResult } from './ai.ts';
-import { checkDraft, escalateReason, ACTION_PROVES, blocked, datesIn, type Claim } from './guard.ts';
+import { checkDraft, escalateReason, ACTION_PROVES, blocked, datesIn, actionFirst, type Claim } from './guard.ts';
 import { event, alertOwner, bad } from './util.ts';
 import { sendReply } from './send.ts';
 
 // Types that can never send on their own: refunds, cancels, charge questions and chargebacks. Plus anything that has an action.
 const NEVER_AUTO = new Set(['refund', 'multi_refund', 'cancel_vip', 'unknown_charge', 'never_signed_up', 'chargeback']);
 export const neverAuto = (pb: Any) => NEVER_AUTO.has(pb.id) || !!pb.action_type || pb.mode === 'human';
-export const AUTO_MIN_REVIEWED = 50, AUTO_MIN_UNCHANGED = 0.9, AUTO_MIN_CONFIDENCE = 0.8;
+export const AUTO_MIN_REVIEWED = 50, AUTO_MIN_UNCHANGED = 0.92, AUTO_MIN_CONFIDENCE = 0.8;
 
 export class Wait extends Error { constructor(public reason: 'paused' | 'no_ai_key' | 'ai_limit') { super(reason); } }
 
@@ -54,7 +54,7 @@ export async function monthCost(d: Pick<Deps, 'db'>, storeId: string): Promise<n
 export type DraftOutcome = { status: 'pending' | 'escalated' | 'resolved' | 'superseded'; autoSent: boolean; flags: Flag[]; ai: AIResult | null; facts: Facts | null };
 
 /** opts.dry = "test a rule on an old email": nothing is saved or sent. opts.playbookOverride swaps one rule for the test. */
-export async function draftFor(d: Deps, ticketId: string, messageId: string, opts: { dry?: boolean; playbookOverride?: Any; allowAuto?: boolean } = {}): Promise<DraftOutcome> {
+export async function draftFor(d: Deps, ticketId: string, messageId: string, opts: { dry?: boolean; playbookOverride?: Any; allowAuto?: boolean; instruction?: string } = {}): Promise<DraftOutcome> {
   const [t] = await d.db.q<Any>('select t.*, c.email as customer_email, c.name as customer_name from tickets t join customers c on c.id = t.customer_id where t.id = $1', [ticketId]);
   if (!t) throw new Error('Thread not found');
   const creds: Creds = await loadCreds(d, t.store_id);
@@ -86,13 +86,16 @@ export async function draftFor(d: Deps, ticketId: string, messageId: string, opt
 
   let playbook = await d.db.q<Any>('select * from playbook where store_id = $1 order by sort, id', [s.id]);
   if (opts.playbookOverride) playbook = playbook.map((p) => (p.id === opts.playbookOverride.id ? { ...p, ...opts.playbookOverride } : p));
-  const examples = await d.db.q<Any>('select category, customer_text, reply_text from playbook_examples where store_id = $1 order by created_at desc limit 12', [s.id]);
+  // replies to the same kind of email come first, then the newest ones
+  const guess = quickCategory(`${latest?.subject ?? ''}\n${latest?.body ?? ''}`, playbook.map((p) => p.id));
+  const examples = await d.db.q<Any>('select category, customer_text, reply_text from playbook_examples where store_id = $1 order by (category = $2) desc nulls last, created_at desc limit 16', [s.id, guess]);
+  const lessons = await d.db.q<Any>('select category, text from lessons where store_id = $1 order by created_at', [s.id]);
   const before = await provenClaims(d, t);
 
   const ai = await analyze(d, {
     key: creds.aiKey, storeName: s.name, signature: s.signature, tone: s.tone, membershipName: s.membership_name ?? 'membership',
     thread: msgs.map((m) => ({ from: m.direction === 'in' ? 'customer' as const : 'store' as const, text: m.body, subject: m.subject ?? '', at: new Date(m.created_at).toISOString().slice(0, 10) })),
-    customerName: name, facts, playbook, examples, doneActions: before.types,
+    customerName: name, facts, playbook, examples, doneActions: before.types, lessons, instruction: opts.instruction,
   }).catch(async (e) => {
     if (e instanceof AIError && (e.usage.input || e.usage.output)) await d.db.q('insert into ai_usage (store_id, ticket_id, model, input_tokens, output_tokens, cost_usd) values ($1, $2, $3, $4, $5, $6)', [s.id, opts.dry ? null : t.id, 'failed', e.usage.input, e.usage.output, costOf(d.env('AI_MODEL') || DEFAULT_MODEL, e.usage.input, e.usage.output, d.env)]);
     throw e;
@@ -103,6 +106,7 @@ export async function draftFor(d: Deps, ticketId: string, messageId: string, opt
   const thread = msgs.map((m) => m.body).join('\n') + '\n' + t.subject;
   const proven = await provenClaims(d, t, ai.reply);
   const flags = checkDraft({ draft: ai.reply, facts, thread, rule: `${pb.rule}\n${pb.example}`, proven: proven.claims, refundCents: proven.refundCents, allowedHosts: allowedHosts(s) });
+  const first = actionFirst(pb.action_type, proven.types); if (first) flags.push(first);
   const said = `${inbound.length > 1 ? '' : (latest?.subject ?? '') + '\n'}${latest?.body ?? ''}`;        // a first email's subject counts too ("CHARGEBACK NOTICE")
   const why = escalateReason(said, inbound.length, { sentiment: ai.sentiment });
   const escalate = pb.mode === 'human' || !!why;
@@ -114,11 +118,11 @@ export async function draftFor(d: Deps, ticketId: string, messageId: string, opt
   // Stored only if this email still needs an answer: the owner may have replied or skipped it while the AI was writing.
   const stored = await d.db.q(`update tickets set category = $2, sentiment = $3, confidence = $4, ai_draft = $5, draft_original = $5, draft_flags = $6::text::jsonb, draft_for_message = $7::uuid,
       suggested_action = $8, facts = $9::text::jsonb, order_verified = $10, order_number = $11, shopify_order_id = $12, product = $13, amount = $14, tracking_url = $15,
-      urgent = $16, escalate_reason = $17, status = $18 where id = $1 and status not in ('resolved','skipped')
+      urgent = $16, escalate_reason = $17, status = $18, coached = $19 or (coached and draft_for_message = $7::uuid) where id = $1 and status not in ('resolved','skipped')
       and not exists (select 1 from outbox o where o.send_key = 'reply:' || tickets.id::text || ':' || $7::uuid::text and o.status in ('sending','sent','unknown')) returning id`,
     [t.id, pb.id, ai.sentiment, ai.confidence, ai.reply, JSON.stringify(flags), messageId, pb.action_type, JSON.stringify({ ...facts, pinned: !!pinned }), facts.orderVerified,
       o?.name?.replace('#', '') ?? null, o?.legacyId ?? null, o?.product ?? null, o ? Number(o.total) : null, o?.trackingUrl ?? null,
-      !!why, why ?? (pb.mode === 'human' ? `${pb.name} always goes to you` : null), escalate ? 'escalated' : 'pending']);
+      !!why, why ?? (pb.mode === 'human' ? `${pb.name} always goes to you` : null), escalate ? 'escalated' : 'pending', !!opts.instruction]);
 
   if (!stored.length) return nothing;
   await sorted();

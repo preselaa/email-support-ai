@@ -16,6 +16,7 @@ export type AIInput = {
   customerName: string; facts: Facts;
   playbook: { id: string; name: string; rule: string; example: string; action_type?: string | null }[];
   examples: { category: string | null; customer_text: string; reply_text: string }[];
+  lessons?: { category: string | null; text: string }[]; instruction?: string;       // both written by the owner
   doneActions: string[];        // e.g. ["cancel_vip"]: actions already confirmed for this customer
 };
 export class AIError extends Error { constructor(msg: string, public retryable: boolean, public usage = { input: 0, output: 0 }) { super(msg); } }
@@ -67,7 +68,13 @@ HARD RULES
 
 EMAIL TYPES
 ${i.playbook.map((p) => `- ${p.id} (${p.name})${p.action_type ? ` [has an owner action: ${p.action_type}]` : ''}: ${p.rule}\n  Example reply: ${p.example.replace(/\n+/g, ' / ')}`).join('\n')}
-
+${i.lessons?.length ? `
+LESSONS FROM THE OWNER (follow these. They win over the email types above, never over the hard rules)
+${i.lessons.map((l) => `- ${l.category ? `[only for ${l.category}] ` : ''}${l.text.replace(/\n+/g, ' ')}`).join('\n')}
+` : ''}${i.instruction ? `
+FOR THIS EMAIL the owner says: ${i.instruction}
+Write the reply that way. The hard rules still count.
+` : ''}
 Match the style of the replies in <approved_examples>. Copy their tone only: never a name, number, amount, address or link from them. Never leave a blank like {amount} in your reply.
 
 Call the submit_reply tool exactly once. Do not write anything outside the tool call.`;

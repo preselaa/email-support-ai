@@ -3,24 +3,26 @@
 //   * A one-time send key means the same reply can never go out twice, even with two clicks or two workers (bug 11).
 import type { Deps, Any } from './types.ts';
 import { open, seal } from './crypto.ts';
-import { checkDraft, blocked } from './guard.ts';
+import { checkDraft, blocked, actionFirst } from './guard.ts';
+import { ratingLine } from './quality.ts';
 import { provenClaims, allowedHosts } from './draft.ts';
 import { newMessageId, replySubject } from './mail/mime.ts';
 import { event, bad, errText, HttpError } from './util.ts';
 import { firstName, scrub } from './text.ts';
 import { NO_ADDRESS } from './ingest.ts';
 
-export type SendInput = { ticketId: string; text?: string | null; sentBy: 'ai' | 'human'; userId: string | null; teach?: boolean; markOnly?: boolean; forMessage?: string | null };      // forMessage = the customer email the person was looking at
+export type SendInput = { ticketId: string; text?: string | null; sentBy: 'ai' | 'human'; userId: string | null; teach?: boolean; markOnly?: boolean; noAction?: boolean; forMessage?: string | null };      // forMessage = the customer email the person was looking at
 
 /** The plain-code check on the exact text of a reply. Used before sending, and before a pasted-email reply is copied. */
 export async function checkReply(d: Deps, t: Any, text: string) {
   const [s] = await d.db.q<Any>('select * from stores where id = $1', [t.store_id]);
   const msgs = await d.db.q<Any>('select body from messages where ticket_id = $1 order by created_at, id', [t.id]);
   const proven = await provenClaims(d, t, text);
-  const [pb] = t.category ? await d.db.q<Any>('select rule, example from playbook where store_id = $1 and id = $2', [s.id, t.category]) : [];
+  const [pb] = t.category ? await d.db.q<Any>('select rule, example, action_type from playbook where store_id = $1 and id = $2', [s.id, t.category]) : [];
   const flags = checkDraft({ draft: text, facts: t.facts ?? { customerEmail: t.customer_email, order: null, orderVerified: !!t.order_verified, orderMismatch: false, membership: null, pastActions: [] },
     thread: msgs.map((m) => m.body).join('\n') + '\n' + (t.subject ?? ''), rule: `${pb?.rule ?? ''}\n${pb?.example ?? ''}`, proven: proven.claims, refundCents: proven.refundCents, allowedHosts: allowedHosts(s) });
-  return { flags, stop: flags.filter((f) => f.level === 'block' && (f.code.startsWith('claim_') || f.code === 'placeholder' || f.code === 'empty')) };
+  const first = actionFirst(pb?.action_type, proven.types); if (first) flags.push(first);
+  return { flags, stop: flags.filter((f) => f.level === 'block' && (f.code.startsWith('claim_') || f.code === 'action_first' || f.code === 'placeholder' || f.code === 'empty')) };
 }
 
 export const NEWER = 'A newer email from this customer came in after this draft was written. Nothing was sent. Reload to see it.';
@@ -41,7 +43,9 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
   if (answers && answers !== last.id) throw new HttpError(409, NEWER, { newer: true });
 
   // ----- the safety check runs on the EXACT text that would be sent, whoever wrote it -----
-  const { flags, stop } = await checkReply(d, t, text);
+  const check = await checkReply(d, t, text), skip = !!i.noAction && i.sentBy === 'human';
+  const flags = check.flags.filter((f) => !(skip && f.code === 'action_first')), stop = check.stop.filter((f) => !(skip && f.code === 'action_first'));
+  if (stop.length && stop.every((f) => f.code === 'action_first')) throw new HttpError(409, stop[0].text, { flags: stop, blocked: true, action_first: true });
   if (stop.length) throw new HttpError(409, stop[0].text, { flags: stop, blocked: true });
   if (i.sentBy === 'ai' && flags.length) throw new HttpError(409, 'Auto-send stopped: the draft has warnings.', { flags });
 
@@ -58,6 +62,7 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     if (!conn) throw bad('No inbox is connected for this store. Connect one on the Connect page.');
     fromEmail = conn.email;
   }
+  const rating = paste ? '' : await ratingLine(d, s, t.id);
   const messageId = newMessageId(fromEmail, crypto.randomUUID());
   const subject = replySubject(t.subject ?? '');
 
@@ -84,7 +89,7 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
       const secret = await open(d.env('KEYS_ENCRYPTION_KEY') ?? '', conn.secret_enc);
       plug = await d.mail(conn, secret);
       const refs = msgs.map((m) => m.message_id_header).filter(Boolean).slice(-15);
-      const r = await plug.send({ from: { email: fromEmail, name: `${s.name} Support` }, to: { email: to, name: t.customer_name ?? undefined }, subject, text, messageId,
+      const r = await plug.send({ from: { email: fromEmail, name: `${s.name} Support` }, to: { email: to, name: t.customer_name ?? undefined }, subject, text: text + rating, messageId,
         inReplyTo: last.message_id_header ?? null, references: refs, providerThreadId: conn.provider === 'google' && conn.id === t.connection_id ? t.provider_thread_id : null });
       providerMessageId = r.providerMessageId;
     } catch (e) {
@@ -114,9 +119,11 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     await db.q(`update tickets set first_response_sec = coalesce(first_response_sec, greatest(0, extract(epoch from (now() - created_at))::int)) where id = $1`, [t.id]);
     if (newest.id === last.id) await db.q(`update tickets set status = 'resolved', resolution = $2, resolved_at = now(), ai_draft = $3, urgent = false where id = $1`, [t.id, resolution, text]);
     if (i.sentBy === 'human' && hadDraft && t.category) {
-      await db.q('insert into draft_reviews (store_id, ticket_id, category, outcome) values ($1, $2, $3, $4)', [s.id, t.id, t.category, unchanged ? 'unchanged' : 'edited']);
+      await db.q('insert into draft_reviews (store_id, ticket_id, category, outcome) values ($1, $2, $3, $4)', [s.id, t.id, t.category, unchanged && !t.coached ? 'unchanged' : 'edited']);
       // step 9: an edited reply becomes an example for next time
-      if ((!unchanged || i.teach) && (await db.q('select 1 from playbook where store_id = $1 and id = $2', [s.id, t.category])).length)
+      // and the first few approved as written too, so it also learns what was right
+      const few = (await db.q<Any>('select count(*)::int as n from playbook_examples where store_id = $1 and category = $2', [s.id, t.category]))[0].n < 5;
+      if ((!unchanged || t.coached || few || i.teach) && (await db.q('select 1 from playbook where store_id = $1 and id = $2', [s.id, t.category])).length)
       {
         // the style is kept, the private details are not: this is shown to the AI while it answers OTHER customers
         const known = { names: [t.customer_name, String(t.customer_email).split('@')[0]], address: t.facts?.order?.address };
@@ -127,6 +134,12 @@ export async function sendReply(d: Deps, i: SendInput): Promise<{ ok: true; alre
     await db.q(`insert into events (store_id, ticket_id, type, title, sub) values ($1, $2, 'sent', $3, $4)`, [s.id, t.id, paste ? `Marked as sent to ${who}` : `Email sent to ${who}`, i.sentBy === 'ai' ? 'Sent by the AI on its own' : unchanged ? 'AI draft, approved by you' : 'Written or edited by you']);
   });
   return { ok: true, unchanged };
+}
+
+/** After an action was done: the customer's waiting drafts are checked again, so the lock opens by itself. */
+export async function recheckDrafts(d: Deps, storeId: string, customerId: string) {
+  for (const t of await d.db.q<Any>(`select t.*, c.email as customer_email from tickets t join customers c on c.id = t.customer_id where t.store_id = $1 and t.customer_id = $2 and t.status in ('pending','escalated') and t.ai_draft is not null`, [storeId, customerId]))
+    await d.db.q('update tickets set draft_flags = $2::text::jsonb where id = $1', [t.id, JSON.stringify((await checkReply(d, t, t.ai_draft)).flags)]);
 }
 
 /** Skip: no reply goes out. Counted as skipped, never as "resolved by AI" (bug 18). */
